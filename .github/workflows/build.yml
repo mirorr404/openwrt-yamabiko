@@ -1,0 +1,97 @@
+name: Build ipk and release
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "scripts/build-ipk.sh"
+      - "scripts/build-apk.sh"
+      - "yamabiko/Makefile"
+      - ".github/workflows/build.yml"
+    tags:
+      - "v*"
+  schedule:
+    # Weekly check for a new upstream yamabiko release (Mon 03:17 UTC)
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check upstream and update version pins
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          latest="$(gh api repos/AFK-in-RL/yamabiko/releases/latest --jq .tag_name)"
+          version="${latest#v}"
+          current="$(sed -n 's/^VERSION="\(.*\)"/\1/p' scripts/build-ipk.sh)"
+          echo "upstream=$version current=$current"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$version" != "$current" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            sh scripts/update-version.sh "$version"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download upstream cores and build ipks
+        run: |
+          set -eu
+          version="${{ steps.upstream.outputs.version }}"
+          mkdir -p /tmp/cores
+          cd /tmp/cores
+          base="https://github.com/AFK-in-RL/yamabiko/releases/download/v${version}"
+          curl -L --fail -O "$base/SHA256SUMS-${version}"
+          curl -L --fail -O "$base/yamabiko-${version}-linux-amd64.tar.gz"
+          curl -L --fail -O "$base/yamabiko-${version}-linux-arm64.tar.gz"
+          grep -E 'linux-(amd64|arm64)' "SHA256SUMS-${version}" | sha256sum -c -
+          mkdir -p x64 arm64
+          tar xzf "yamabiko-${version}-linux-amd64.tar.gz" -C x64 --strip-components=1
+          tar xzf "yamabiko-${version}-linux-arm64.tar.gz" -C arm64 --strip-components=1
+          cd "$GITHUB_WORKSPACE"
+          YAMABIKO_X64=/tmp/cores/x64/yamabiko \
+          YAMABIKO_ARM64=/tmp/cores/arm64/yamabiko \
+            sh scripts/build-ipk.sh dist
+          # apk packages for OpenWrt 25.12+ (apk-tools 3.x static binary)
+          curl -L --fail -o /tmp/apk-tools-static.apk \
+            https://dl-cdn.alpinelinux.org/alpine/v3.23/main/x86_64/apk-tools-static-3.0.15-r0.apk
+          mkdir -p /tmp/apktool && tar xzf /tmp/apk-tools-static.apk -C /tmp/apktool
+          APK_BIN=/tmp/apktool/sbin/apk.static \
+          YAMABIKO_X64=/tmp/cores/x64/yamabiko \
+          YAMABIKO_ARM64=/tmp/cores/arm64/yamabiko \
+            sh scripts/build-apk.sh dist
+          cd dist && sha256sum *.ipk *.apk > SHA256SUMS && cat SHA256SUMS
+
+      - name: Commit version bump (scheduled runs)
+        if: github.event_name == 'schedule' && steps.upstream.outputs.changed == 'true'
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Update yamabiko core to ${{ steps.upstream.outputs.version }}"
+          git push
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          version="${{ steps.upstream.outputs.version }}"
+          tag="v${version}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/*.ipk dist/*.apk dist/SHA256SUMS --clobber
+          else
+            gh release create "$tag" dist/*.ipk dist/*.apk dist/SHA256SUMS \
+              --title "openwrt-yamabiko ${version}" \
+              --notes "LuCI plugin + yamabiko core ${version} for OpenWrt (x86_64 / aarch64 / all). .ipk for OpenWrt 24.10 and older (opkg), .apk for 25.12+ (apk add --allow-untrusted). Upstream: https://github.com/AFK-in-RL/yamabiko/releases/tag/v${version}"
+          fi
