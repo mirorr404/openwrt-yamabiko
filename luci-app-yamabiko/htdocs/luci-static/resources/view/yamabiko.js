@@ -1,0 +1,138 @@
+'use strict';
+'require view';
+'require form';
+'require fs';
+'require ui';
+
+function ctl(args) {
+	return fs.exec('/usr/libexec/yamabiko-ctl', args).then(function(res) {
+		return (res.stdout || '') + (res.stderr || '');
+	});
+}
+
+function notify(text) {
+	ui.addNotification(null, E('p', text), 'info');
+}
+
+return view.extend({
+	load: function() {
+		return ctl(['status']).catch(function() { return ''; });
+	},
+
+	render: function(statusText) {
+		var m, s, o;
+		var st = {};
+		(statusText || '').split('\n').forEach(function(line) {
+			var i = line.indexOf('=');
+			if (i > 0) st[line.substring(0, i)] = line.substring(i + 1);
+		});
+
+		m = new form.Map('yamabiko', _('Yamabiko'),
+			_('tsubasa 的 VPN 客户端：TCP 流模式 + 国内直连分流 + 局域网网关，专为丢包线路优化。' +
+			  '服务端需在 VPS 上运行 tsubasa-tun 并开启 -streams -gateway -fec。'));
+
+		s = m.section(form.TypedSection, 'yamabiko', _('状态'));
+		s.anonymous = true;
+
+		o = s.option(form.DummyValue, '_status', _('运行状态'));
+		o.rawhtml = true;
+		o.cfgvalue = function() {
+			var running = st.running === '1';
+			var html = running
+				? '<span style="color:green"><strong>运行中</strong></span> (PID ' + (st.pid || '?') + ')'
+				: '<span style="color:red"><strong>未运行</strong></span>';
+			html += '<br/>版本：' + (st.version || 'not installed');
+			html += '<br/>TUN：' + (st.tun || 'yama0') + (st.tun_up === '1' ? ' 已启动 ' + (st.addr || '') : ' 未启动');
+			if (st.rx_bytes) html += '<br/>流量：↓ ' + st.rx_bytes + ' B / ↑ ' + st.tx_bytes + ' B';
+			return html;
+		};
+
+		o = s.option(form.Button, '_restart', _('重启服务'));
+		o.inputtitle = _('重启');
+		o.onclick = function() {
+			return ctl(['restart']).then(function() {
+				notify(_('Yamabiko 已重启，稍等几秒刷新状态。'));
+			});
+		};
+
+		o = s.option(form.Button, '_update', _('下载 / 更新 yamabiko'));
+		o.inputtitle = _('更新');
+		o.description = _('从 GitHub Releases 下载适用于本机架构（x86_64 / aarch64）的 yamabiko 并校验 SHA256。已装 yamabiko 软件包时不需要。');
+		o.onclick = function() {
+			notify(_('正在下载 yamabiko，可能需要一会儿……'));
+			return ctl(['update']).then(function(out) {
+				ui.showModal(_('更新 yamabiko'), [ E('pre', out || _('完成')) ]);
+			});
+		};
+
+		o = s.option(form.Button, '_log', _('查看日志'));
+		o.inputtitle = _('日志');
+		o.onclick = function() {
+			return ctl(['log']).then(function(out) {
+				ui.showModal(_('Yamabiko 日志'), [
+					E('pre', { 'style': 'max-height:60vh;overflow:auto;white-space:pre-wrap' },
+						out || _('暂无日志'))
+				]);
+			});
+		};
+
+		s = m.section(form.NamedSection, 'main', 'yamabiko', _('设置'));
+		s.addremove = false;
+
+		o = s.option(form.Flag, 'enabled', _('启用'));
+		o.rmempty = false;
+
+		o = s.option(form.Value, 'server', _('服务器地址'));
+		o.placeholder = 'vps.example.com:15300';
+		o.description = _('VPS 上 tsubasa-tun 服务端的地址:端口。');
+
+		o = s.option(form.Value, 'password', _('密码'));
+		o.password = true;
+		o.description = _('两端必须一致。建议用长随机字符串，不要和其它服务共用。');
+
+		o = s.option(form.ListValue, 'domestic', _('国内直连'));
+		o.value('cn', _('中国大陆地址直连'));
+		o.value('none', _('不分流，全部走隧道'));
+		o.default = 'cn';
+
+		o = s.option(form.Value, 'tun_addr', _('隧道地址'));
+		o.default = '10.9.0.2/24';
+		o.description = _('每台客户端用不同地址，服务端常用 10.9.0.1/24。');
+
+		o = s.option(form.Value, 'paths', _('并行路由数'));
+		o.datatype = 'uinteger';
+		o.default = '4';
+		o.description = _('同时开几条 socket 路由，丢包线路上 4~8 较合适。');
+
+		o = s.option(form.ListValue, 'transport', _('传输方式'));
+		o.value('udp', 'UDP');
+		o.value('auto', _('自动（UDP 不通时试 fake-TCP）'));
+		o.value('faketcp', 'fake-TCP');
+		o.default = 'udp';
+
+		o = s.option(form.Flag, 'fec', _('前向纠错 (FEC)'));
+		o.default = '1';
+		o.description = _('两端都要开。这是抗丢包的核心，代价是多用一些带宽。');
+
+		o = s.option(form.Flag, 'obfs', _('混淆 (obfs)'));
+		o.default = '1';
+
+		o = s.option(form.ListValue, 'look', _('外观伪装'));
+		o.value('', _('不用（按 obfs 设置）'));
+		o.value('quic', 'QUIC / HTTP3');
+
+		o = s.option(form.Value, 'look_name', _('伪装站点名'));
+		o.placeholder = 'www.example.org';
+		o.description = _('配合 QUIC 伪装：一个支持 HTTP/3 的站点名，服务端最好监听 443。');
+		o.depends('look', 'quic');
+
+		o = s.option(form.Flag, 'lan_gateway', _('局域网设备走隧道'));
+		o.default = '1';
+		o.description = _('yamabiko 网关带局域网设备进隧道（国内地址仍直连）。关掉则只有路由器本身走隧道。');
+
+		o = s.option(form.Flag, 'verbose', _('详细日志'));
+		o.default = '0';
+
+		return m.render();
+	}
+});

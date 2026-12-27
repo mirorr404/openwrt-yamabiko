@@ -1,0 +1,107 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Yamabiko client procd service for OpenWrt.
+# Generates yamabiko.toml from UCI; password via environment only.
+
+USE_PROCD=1
+START=99
+STOP=10
+
+start_service() {
+	local enabled server password domestic tun_name tun_addr paths
+	local transport fec obfs look look_name lan_gateway yamabiko_path verbose
+
+	config_load yamabiko
+	config_get_bool enabled main enabled 0
+	[ "$enabled" = "1" ] || return 0
+
+	config_get server main server ''
+	config_get password main password ''
+	config_get domestic main domestic cn
+	config_get tun_name main tun_name 'yama0'
+	config_get tun_addr main tun_addr '10.9.0.2/24'
+	config_get paths main paths '4'
+	config_get transport main transport 'udp'
+	config_get_bool fec main fec 1
+	config_get_bool obfs main obfs 1
+	config_get look main look ''
+	config_get look_name main look_name ''
+	config_get_bool lan_gateway main lan_gateway 1
+	config_get yamabiko_path main yamabiko_path '/usr/bin/yamabiko'
+	config_get_bool verbose main verbose 0
+
+	if [ ! -x "$yamabiko_path" ]; then
+		logger -t yamabiko "yamabiko not found at $yamabiko_path; install the yamabiko package or run: yamabiko-ctl update"
+		return 1
+	fi
+	if [ -z "$password" ] || [ -z "$server" ]; then
+		logger -t yamabiko "server or password is empty; set them in LuCI (Services > Yamabiko)"
+		return 1
+	fi
+
+	modprobe tun 2>/dev/null
+
+	local cfg_dir="/var/etc/yamabiko" cfg="/var/etc/yamabiko/yamabiko.toml"
+	local ytransport="$transport" yfec="false" yobfs="false" ygateway="false" yverbose="false"
+	[ "$transport" = "auto" ] && ytransport="faketcp-auto"
+	[ "$fec" = "1" ] && yfec="true"
+	[ "$obfs" = "1" ] && yobfs="true"
+	[ "$lan_gateway" = "1" ] && ygateway="true"
+	[ "$verbose" = "1" ] && yverbose="true"
+	mkdir -p "$cfg_dir"
+	{
+		echo "exits = [\"main=$server\"]"
+		echo "tun-addr = \"$tun_addr\""
+		echo "tun = \"$tun_name\""
+		echo "paths = $paths"
+		echo "transport = \"$ytransport\""
+		[ -n "$look" ] && echo "look = \"$look\""
+		[ -n "$look_name" ] && echo "look-name = \"$look_name\""
+		echo "dns = [\"1.1.1.1\", \"8.8.8.8\"]"
+		echo "verbose = $yverbose"
+		echo "control = \"unix:$cfg_dir/yamabiko.sock\""
+		echo ""
+		echo "[fec]"
+		echo "enabled = $yfec"
+		echo ""
+		echo "[obfs]"
+		echo "enabled = $yobfs"
+		echo ""
+		echo "[route]"
+		echo "domestic = \"$domestic\""
+		echo "direct = [\"192.168.0.0/16\", \"172.16.0.0/12\"]"
+		echo ""
+		echo "[names]"
+		echo "enabled = true"
+		echo "auto = true"
+		echo ""
+		echo "[gateway]"
+		echo "enabled = $ygateway"
+		echo ""
+		echo "[streams]"
+		echo "tcp = true"
+		echo "udp = false"
+	} > "$cfg"
+	chmod 600 "$cfg"
+	if ! TSUBASA_PASSWORD="$password" "$yamabiko_path" -check -config "$cfg" >/tmp/yamabiko-check.log 2>&1; then
+		logger -t yamabiko "config check failed: $(cat /tmp/yamabiko-check.log)"
+		return 1
+	fi
+
+	procd_open_instance
+	procd_set_param command "$yamabiko_path" -config "$cfg"
+	procd_set_param env TSUBASA_PASSWORD="$password"
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_reload_trigger yamabiko
+}
+
+reload_service() {
+	stop
+	start
+}
