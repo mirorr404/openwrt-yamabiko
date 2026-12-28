@@ -1,6 +1,6 @@
 #!/bin/sh
 # Update every version pin to a new upstream yamabiko release.
-# Usage: scripts/update-version.sh 313.34
+# Usage: scripts/update-version.sh 313.43
 set -eu
 version="${1:?usage: update-version.sh VERSION}"
 cd "$(dirname "$0")/.."
