@@ -53,7 +53,7 @@ jobs:
           curl -L --fail -O "$base/SHA256SUMS-${version}"
           curl -L --fail -O "$base/yamabiko-${version}-linux-amd64.tar.gz"
           curl -L --fail -O "$base/yamabiko-${version}-linux-arm64.tar.gz"
-          grep -E 'linux-(amd64|arm64)' "SHA256SUMS-${version}" | sha256sum -c -
+          grep -E 'linux-(amd64|arm64)\.tar\.gz' "SHA256SUMS-${version}" | sha256sum -c -
           mkdir -p x64 arm64
           tar xzf "yamabiko-${version}-linux-amd64.tar.gz" -C x64 --strip-components=1
           tar xzf "yamabiko-${version}-linux-arm64.tar.gz" -C arm64 --strip-components=1
