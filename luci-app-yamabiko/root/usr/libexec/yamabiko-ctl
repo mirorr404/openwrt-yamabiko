@@ -3,7 +3,7 @@
 # Helper for luci-app-yamabiko: status, service control, log, update.
 
 YAMABIKO="${YAMABIKO_PATH:-/usr/bin/yamabiko}"
-DEFAULT_VERSION="313.43"
+DEFAULT_VERSION="313.70"
 
 yamabiko_version() {
 	if [ -x "$YAMABIKO" ]; then
