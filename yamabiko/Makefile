@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=yamabiko
 PKG_VERSION:=314.03
-PKG_RELEASE:=13
+PKG_RELEASE:=14
 
 ifeq ($(ARCH),x86_64)
   YAMABIKO_ARCH:=amd64
@@ -34,7 +34,7 @@ define Package/yamabiko
   SUBMENU:=VPN
   TITLE:=Yamabiko VPN client for tsubasa (TCP stream mode)
   URL:=https://github.com/AFK-in-RL/yamabiko
-  DEPENDS:=+kmod-tun +ip-full +iptables-nft +iptables-mod-conntrack-extra +curl +ca-bundle
+  DEPENDS:=+kmod-tun +ip-full +iptables-nft +curl +ca-bundle
 endef
 
 define Package/yamabiko/description
