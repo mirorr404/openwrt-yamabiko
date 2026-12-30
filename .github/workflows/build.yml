@@ -9,6 +9,7 @@ on:
       - "scripts/build-ipk.sh"
       - "scripts/build-apk.sh"
       - "yamabiko/Makefile"
+      - "luci-app-yamabiko/**"
       - ".github/workflows/build.yml"
     tags:
       - "v*"
@@ -90,6 +91,15 @@ jobs:
           tag="v${version}"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" dist/*.ipk dist/*.apk dist/SHA256SUMS --clobber
+            # Remove stale assets from older revisions of this release,
+            # keeping only the files just uploaded.
+            keep=" $(cd dist && ls) "
+            for asset in $(gh release view "$tag" --json assets --jq '.assets[].name'); do
+              case "$keep" in
+                *" $asset "*) ;;
+                *) gh release delete-asset "$tag" "$asset" --yes ;;
+              esac
+            done
           else
             gh release create "$tag" dist/*.ipk dist/*.apk dist/SHA256SUMS \
               --title "openwrt-yamabiko ${version}" \
