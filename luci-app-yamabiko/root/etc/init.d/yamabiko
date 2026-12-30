@@ -22,18 +22,10 @@ toml_escape() {
 # helps when LAN IPv6 actually transits this box; as a side router
 # whose main router is still the IPv6 gateway, devices bypass this
 # box entirely and the main router's RA/DHCPv6 must be turned off.
-# Plugin-owned forwarding rules use iptables (in sync with the
-# upstream core), in dedicated chains so cleanup never touches the
-# firewall's own rules: filter/YAMABIKO (LAN <-> TUN forwarding) and
-# nat/YAMABIKO (masquerade out of the tunnel). Deliberately NO
-# iptables-mod-conntrack-extra dependency (missing from some 24.10
-# feeds, which made the package uninstallable there): the
-# established/related rule is best-effort only -- tried via
-# -m conntrack, then -m state, and skipped with a log line if the
-# match module is unavailable. Return traffic is still covered by
-# the unconditional -i "$tun" ACCEPT rule, so forwarding does not
-# depend on the conntrack match. Upgrades from r15 also remove the
-# old native nft tables (inet yamabiko / inet yamabiko_ipv6).
+# r6-style rules: plugin adds NO forwarding rules, upstream core
+# netcfg (iptables) handles LAN forwarding. Cleanup below only
+# removes leftovers from r15 (nft tables) / interim r16 chains.
+# IPv6 block uses ip6tables. No conntrack-extra dependency.
 legacy_nft_cleanup() {
 	# $1 = table name (yamabiko | yamabiko_ipv6), r15 leftovers.
 	command -v nft >/dev/null 2>&1 && nft delete table inet "$1" 2>/dev/null
@@ -57,40 +49,6 @@ iptables_forward_cleanup() {
 	return 0
 }
 
-iptables_forward_apply() {
-	# $1 = tun name; idempotent (cleanup first).
-	iptables_forward_cleanup
-	command -v iptables >/dev/null 2>&1 || {
-		logger -t yamabiko "iptables not found; LAN forwarding rules not installed (install iptables-nft)"
-		return 1
-	}
-	# Essential rules: chains, jumps, LAN->TUN, TUN->LAN, masquerade.
-	# Any failure here rolls everything back and reports failure.
-	if iptables -w -N YAMABIKO 2>/dev/null && \
-	   iptables -t nat -w -N YAMABIKO 2>/dev/null && \
-	   iptables -w -A YAMABIKO -o "$1" -j ACCEPT 2>/dev/null && \
-	   iptables -w -A YAMABIKO -i "$1" -j ACCEPT 2>/dev/null && \
-	   iptables -t nat -w -A YAMABIKO -o "$1" -j MASQUERADE 2>/dev/null && \
-	   iptables -w -I FORWARD 1 -j YAMABIKO 2>/dev/null && \
-	   iptables -t nat -w -I POSTROUTING 1 -j YAMABIKO 2>/dev/null; then
-		# Best-effort established/related, inserted ahead of the
-		# interface rules. Without the conntrack match module both
-		# forms fail; that is expected on feeds lacking
-		# iptables-mod-conntrack-extra and must not fail the rest.
-		if iptables -w -I YAMABIKO 1 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null; then
-			:
-		elif iptables -w -I YAMABIKO 1 -m state --state ESTABLISHED,RELATED -j ACCEPT 2>/dev/null; then
-			:
-		else
-			logger -t yamabiko "conntrack match unavailable; forwarding relies on TUN interface rules (no iptables-mod-conntrack-extra needed)"
-		fi
-		logger -t yamabiko "iptables forwarding on: LAN <-> $1, masquerade out of $1 (chain YAMABIKO)"
-		return 0
-	fi
-	iptables_forward_cleanup
-	logger -t yamabiko "iptables forwarding rules failed; LAN gateway may not forward"
-	return 1
-}
 
 ipv6_block_cleanup() {
 	legacy_nft_cleanup yamabiko_ipv6
@@ -209,11 +167,8 @@ start_service() {
 	else
 		ipv6_block_cleanup
 	fi
-	if [ "$lan_gateway" = "1" ]; then
-		iptables_forward_apply "$tun_name"
-	else
-		iptables_forward_cleanup
-	fi
+	# r6-style: plugin adds no forwarding rules; core netcfg does.
+	iptables_forward_cleanup
 
 	if [ ! -x "$yamabiko_path" ]; then
 		logger -t yamabiko "yamabiko not found at $yamabiko_path; install the yamabiko package or run: yamabiko-ctl update"

@@ -271,13 +271,9 @@ cmd_diag() {
 	else
 		echo "✗ DNS 解析失败（检查主路由 DNS / 旁路由网关设置）"
 	fi
-	if iptables_ok; then
-		if iptables_forward_ok; then echo "✓ iptables 转发规则已下发（链 YAMABIKO）";
-		else echo "ℹ iptables 可用，转发规则未下发（服务未运行或局域网网关未开）"; fi
-	else
-		echo "✗ 缺 iptables：$(pkg_hint)"
-	fi
-	echo "ℹ 插件规则为 iptables 独立链 YAMABIKO/YAMABIKO6，不依赖 iptables-mod-conntrack-extra（部分 24.10 源没有）；无 conntrack 匹配时 established/related 规则自动跳过，回程靠 TUN 接口规则放行。"
+	if iptables_ok; then echo "✓ iptables 可用（转发由核心 netcfg 处理，插件不加转发规则）";
+	else echo "✗ 缺 iptables：$(pkg_hint)"; fi
+	echo "ℹ IPv6 拦截用 ip6tables 链 YAMABIKO6；不依赖 iptables-mod-conntrack-extra。"
 	count="$(server_list | wc -l)"
 	if [ "$count" -gt 0 ]; then
 		echo "✓ 服务器列表 $count 台，当前：$(uci -q get yamabiko.main.current 2>/dev/null)"
