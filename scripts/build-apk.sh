@@ -7,17 +7,40 @@
 set -eu
 cd "$(dirname "$0")/.."
 OUT="${1:-dist}"
-VERSION="313.91"
-PKGREL="7"
+VERSION="314.03"
+PKGREL="9"
 APK="${APK_BIN:-apk}"
 mkdir -p "$OUT"
 OUT_ABS="$(cd "$OUT" && pwd)"
+
+# Force package permissions regardless of build-host umask / source modes:
+# apk preserves staged modes verbatim, and a 660 yamabiko.js (or 770 dirs)
+# makes uhttpd return 403 for the LuCI view. Dirs 755, files 644,
+# executables 755, UCI config (holds passwords) 600.
+normalize_perms() {
+	data="$1"
+	# numeric chmod alone does not clear setgid on dirs; strip it too
+	find "$data" -type d -exec chmod 755 {} + -exec chmod g-s {} +
+	find "$data" -type f -exec chmod 644 {} + -exec chmod a-s {} +
+	for f in etc/init.d/yamabiko \
+		etc/uci-defaults/99_luci-app-yamabiko \
+		usr/bin/yamabiko \
+		usr/libexec/yamabiko-ctl \
+		usr/libexec/yamabiko-migrate \
+		usr/libexec/yamabiko-monitor; do
+		if [ -f "$data/$f" ]; then chmod 755 "$data/$f"; fi
+	done
+	if [ -f "$data/etc/config/yamabiko" ]; then
+		chmod 600 "$data/etc/config/yamabiko"
+	fi
+}
 
 make_apk() {
 	# $1 package  $2 arch  $3 data-dir  $4 depends  $5 description  $6 postinst(optional)
 	pkg="$1"; arch="$2"; data="$3"; depends="$4"; desc="$5"; postinst="${6:-}"; predeinstall="${8:-}"
 	outname="${7:-${pkg}-${VERSION}-r${PKGREL}.apk}"
 	out="$OUT_ABS/$outname"
+	normalize_perms "$data"
 	set -- "$APK" mkpkg \
 		--info "name:$pkg" \
 		--info "version:${VERSION}-r${PKGREL}" \
@@ -46,15 +69,15 @@ cp -r luci-app-yamabiko/root/. "$stage/data/"
 mkdir -p "$stage/data/www/luci-static/resources/view"
 cp luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko.js \
    "$stage/data/www/luci-static/resources/view/"
-chmod 755 "$stage/data/etc/init.d/yamabiko" \
-                    "$stage/data/usr/libexec/yamabiko-ctl" \
-                    "$stage/data/usr/libexec/yamabiko-migrate" \
-          "$stage/data/etc/uci-defaults/99_luci-app-yamabiko"
-chmod 600 "$stage/data/etc/config/yamabiko"
 cat > "$stage/post-install" <<'EOF'
 #!/bin/sh
 [ -n "$IPKG_INSTROOT" ] || {
 	chmod 600 /etc/config/yamabiko 2>/dev/null
+	# repair modes from older broken packages (uhttpd 403 on the view)
+	chmod 755 /www/luci-static/resources/view 2>/dev/null
+	chmod 644 /www/luci-static/resources/view/yamabiko.js \
+		/usr/share/luci/menu.d/luci-app-yamabiko.json \
+		/usr/share/rpcd/acl.d/luci-app-yamabiko.json 2>/dev/null
 	/usr/libexec/yamabiko-migrate 2>/dev/null
 	/etc/init.d/yamabiko enable 2>/dev/null
 	[ "$(uci -q get yamabiko.main.enabled)" = "1" ] && /etc/init.d/yamabiko restart 2>/dev/null

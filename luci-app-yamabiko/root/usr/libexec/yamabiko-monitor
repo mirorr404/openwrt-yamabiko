@@ -1,0 +1,143 @@
+#!/bin/sh
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Monitor instance (procd, alongside the core): watchdog + traffic stats.
+# - Watchdog (UCI yamabiko.main.watchdog, default 1): if the core process
+#   or TUN stays down, restart the service with backoff and log the reason.
+# - Stats: sample TUN counters every 30s, accumulate deltas in /tmp and
+#   flush to /etc/yamabiko-stats at most every 5 minutes (flash wear).
+#   Format per line: YYYY-MM-DD|server-name|rx_bytes|tx_bytes
+
+STATS_FILE="${YAMABIKO_STATS_FILE:-/etc/yamabiko-stats}"
+STATE_FILE="/tmp/yamabiko-stats.state"
+CHECK_INTERVAL=30
+FLUSH_INTERVAL=300
+
+log() { logger -t yamabiko "watchdog: $*"; }
+
+tun_name() {
+	t="$(uci -q get yamabiko.main.tun_name 2>/dev/null)"
+	echo "${t:-yama0}"
+}
+
+core_pid() {
+	pid="$(pidof yamabiko 2>/dev/null | awk '{print $1}')"
+	if [ -n "$pid" ]; then echo "$pid"; return; fi
+	for p in /proc/[0-9]*; do
+		[ "$(cat "$p/comm" 2>/dev/null)" = "yamabiko" ] && { echo "${p#/proc/}"; return; }
+	done
+}
+
+current_server() {
+	cur="$(uci -q get yamabiko.main.current 2>/dev/null)"
+	first=""
+	for sec in $(uci -q show yamabiko 2>/dev/null | sed -n 's/^yamabiko\.\([^.=]*\)=server$/\1/p'); do
+		name="$(uci -q get "yamabiko.$sec.name" 2>/dev/null)"
+		[ -n "$name" ] || continue
+		[ -n "$first" ] || first="$name"
+		[ "$name" = "$cur" ] && { echo "$name"; return; }
+	done
+	echo "$first"
+}
+
+# --- stats ---
+# State file: last_rx last_tx pending_rx pending_tx pending_date pending_server last_flush
+read_state() {
+	last_rx=0; last_tx=0; pend_rx=0; pend_tx=0; pend_date=""; pend_server=""; last_flush=0
+	[ -f "$STATE_FILE" ] && . "$STATE_FILE" 2>/dev/null
+}
+write_state() {
+	{
+		echo "last_rx=$last_rx"; echo "last_tx=$last_tx"
+		echo "pend_rx=$pend_rx"; echo "pend_tx=$pend_tx"
+		echo "pend_date='$pend_date'"; echo "pend_server='$pend_server'"
+		echo "last_flush=$last_flush"
+	} > "$STATE_FILE.tmp" && mv "$STATE_FILE.tmp" "$STATE_FILE"
+}
+
+flush_stats() {
+	[ "$pend_rx" -gt 0 ] || [ "$pend_tx" -gt 0 ] || return 0
+	[ -n "$pend_date" ] && [ -n "$pend_server" ] || return 0
+	tmp="$(mktemp /tmp/yamabiko-stats.XXXXXX)" || return 1
+	found=0
+	if [ -f "$STATS_FILE" ]; then
+		while IFS='|' read -r d s rx tx; do
+			if [ "$d" = "$pend_date" ] && [ "$s" = "$pend_server" ]; then
+				rx=$((rx + pend_rx)); tx=$((tx + pend_tx)); found=1
+			fi
+			[ -n "$d" ] && echo "$d|$s|$rx|$tx" >> "$tmp"
+		done < "$STATS_FILE"
+	fi
+	[ "$found" = "1" ] || echo "$pend_date|$pend_server|$pend_rx|$pend_tx" >> "$tmp"
+	# Keep at most ~90 days of lines.
+	tail -n 200 "$tmp" > "$tmp.2" && mv "$tmp.2" "$tmp"
+	cat "$tmp" > "$STATS_FILE" && chmod 600 "$STATS_FILE"
+	rm -f "$tmp"
+	pend_rx=0; pend_tx=0
+}
+
+sample_stats() {
+	tun="$(tun_name)"
+	counters="$(awk -v t="$tun:" '$1 == t {print $2, $10}' /proc/net/dev 2>/dev/null)"
+	[ -n "$counters" ] || return 0
+	rx="${counters% *}"; tx="${counters#* }"
+	today="$(date +%F)"
+	server="$(current_server)"
+	read_state
+	if [ "$last_rx" -gt 0 ] && [ "$rx" -ge "$last_rx" ] && [ "$tx" -ge "$last_tx" ]; then
+		drx=$((rx - last_rx)); dtx=$((tx - last_tx))
+		if [ "$pend_date" != "$today" ] || [ "$pend_server" != "$server" ]; then
+			flush_stats
+			pend_date="$today"; pend_server="$server"
+		fi
+		pend_rx=$((pend_rx + drx)); pend_tx=$((pend_tx + dtx))
+	fi
+	last_rx="$rx"; last_tx="$tx"
+	now="$(date +%s)"
+	if [ $((now - last_flush)) -ge "$FLUSH_INTERVAL" ]; then
+		flush_stats
+		last_flush="$now"
+	fi
+	write_state
+}
+
+# --- watchdog ---
+fail_count=0
+backoff=60
+# Grace period after (re)start: core needs time to bring TUN up.
+sleep 45
+while :; do
+	sample_stats
+	enabled="$(uci -q get yamabiko.main.enabled 2>/dev/null)"
+	watchdog="$(uci -q get yamabiko.main.watchdog 2>/dev/null)"
+	[ -n "$watchdog" ] || watchdog=1
+	if [ "$enabled" = "1" ] && [ "$watchdog" = "1" ]; then
+		tun="$(tun_name)"
+		pid="$(core_pid)"
+		reason=""
+		if [ -z "$pid" ]; then
+			reason="core process not running"
+		elif ! ip link show "$tun" >/dev/null 2>&1; then
+			reason="TUN $tun missing"
+		elif ! ip -o addr show dev "$tun" 2>/dev/null | grep -q ' inet '; then
+			reason="TUN $tun has no address"
+		fi
+		if [ -n "$reason" ]; then
+			fail_count=$((fail_count + 1))
+			log "check failed ($fail_count/2): $reason"
+			if [ "$fail_count" -ge 2 ]; then
+				log "restarting service: $reason (backoff ${backoff}s)"
+				# Flush stats before restart kills this instance.
+				read_state; flush_stats; write_state
+				/etc/init.d/yamabiko restart >/dev/null 2>&1
+				sleep "$backoff"
+				backoff=$((backoff * 2))
+				[ "$backoff" -gt 300 ] && backoff=300
+				fail_count=0
+			fi
+		else
+			fail_count=0
+			backoff=60
+		fi
+	fi
+	sleep "$CHECK_INTERVAL"
+done

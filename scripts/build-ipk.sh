@@ -6,9 +6,30 @@
 set -eu
 cd "$(dirname "$0")/.."
 OUT="${1:-dist}"
-VERSION="313.91"
-PKGREL="7"
+VERSION="314.03"
+PKGREL="9"
 mkdir -p "$OUT"
+
+# Force package permissions regardless of build-host umask / source modes:
+# dirs 755, files 644 (htdocs must be world-readable for uhttpd),
+# executables 755, UCI config (holds passwords) 600.
+normalize_perms() {
+	data="$1"
+	# numeric chmod alone does not clear setgid on dirs; strip it too
+	find "$data" -type d -exec chmod 755 {} + -exec chmod g-s {} +
+	find "$data" -type f -exec chmod 644 {} + -exec chmod a-s {} +
+	for f in etc/init.d/yamabiko \
+		etc/uci-defaults/99_luci-app-yamabiko \
+		usr/bin/yamabiko \
+		usr/libexec/yamabiko-ctl \
+		usr/libexec/yamabiko-migrate \
+		usr/libexec/yamabiko-monitor; do
+		if [ -f "$data/$f" ]; then chmod 755 "$data/$f"; fi
+	done
+	if [ -f "$data/etc/config/yamabiko" ]; then
+		chmod 600 "$data/etc/config/yamabiko"
+	fi
+}
 
 make_ipk() {
 	# $1 package  $2 architecture  $3 data-dir  $4 depends  $5 description
@@ -36,11 +57,7 @@ EOF
 		fi
 	done
 	echo "2.0" > "$work/debian-binary"
-	# Normalize permissions (build host umask must not leak into the ipk);
-	# the UCI config holds a password and stays 600.
-	find "$data" -type d -exec chmod 755 {} +
-	find "$data" -type f -exec chmod a+r {} +
-	[ -f "$data/etc/config/yamabiko" ] && chmod 600 "$data/etc/config/yamabiko"
+	normalize_perms "$data"
 	(cd "$data" && tar --owner=0 --group=0 --numeric-owner -czf "$work/data.tar.gz" .)
 	(cd "$work/control" && tar -czf "$work/control.tar.gz" .)
 	(cd "$work" && tar -czf "$OLDPWD/$OUT/${pkg}_${VERSION}-${PKGREL}_${arch}.ipk" ./debian-binary ./data.tar.gz ./control.tar.gz 2>/dev/null || \
@@ -56,16 +73,16 @@ cp -r luci-app-yamabiko/root/. "$stage/data/"
 mkdir -p "$stage/data/www/luci-static/resources/view"
 cp luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko.js \
    "$stage/data/www/luci-static/resources/view/"
-chmod 755 "$stage/data/etc/init.d/yamabiko" \
-                    "$stage/data/usr/libexec/yamabiko-ctl" \
-                    "$stage/data/usr/libexec/yamabiko-migrate" \
-          "$stage/data/etc/uci-defaults/99_luci-app-yamabiko"
-chmod 600 "$stage/data/etc/config/yamabiko"
 echo "/etc/config/yamabiko" > "$stage/conffiles"
 cat > "$stage/postinst" <<'EOF'
 #!/bin/sh
 [ -n "$IPKG_INSTROOT" ] || {
 	chmod 600 /etc/config/yamabiko 2>/dev/null
+	# repair modes from older broken packages (uhttpd 403 on the view)
+	chmod 755 /www/luci-static/resources/view 2>/dev/null
+	chmod 644 /www/luci-static/resources/view/yamabiko.js \
+		/usr/share/luci/menu.d/luci-app-yamabiko.json \
+		/usr/share/rpcd/acl.d/luci-app-yamabiko.json 2>/dev/null
 	/usr/libexec/yamabiko-migrate 2>/dev/null
 	/etc/init.d/yamabiko enable 2>/dev/null
 	[ "$(uci -q get yamabiko.main.enabled)" = "1" ] && /etc/init.d/yamabiko restart 2>/dev/null

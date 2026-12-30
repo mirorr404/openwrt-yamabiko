@@ -3,7 +3,7 @@
 # Helper for luci-app-yamabiko: status, service control, log, update.
 
 YAMABIKO="${YAMABIKO_PATH:-/usr/bin/yamabiko}"
-DEFAULT_VERSION="313.91"
+DEFAULT_VERSION="314.03"
 
 yamabiko_version() {
 	if [ -x "$YAMABIKO" ]; then
@@ -117,12 +117,191 @@ cmd_status() {
 	else
 		echo "tun_up=0"
 	fi
+	echo "watchdog=$(uci -q get yamabiko.main.watchdog 2>/dev/null || echo 1)"
+	echo "ipv6_leak=$(ipv6_leak)"
+	stats_lines
 	if logread 2>/dev/null | grep -i yamabiko | tail -n 50 | grep -q 'the exit takes streams'; then
 		echo "mode=streams"
 	elif logread 2>/dev/null | grep -i yamabiko | tail -n 50 | grep -q 'PACKET MODE'; then
 		echo "mode=packet"
 	fi
 }
+
+# --- r9 helpers: diag / speedtest / switch / stats / backup / ipv6 ---
+
+STATS_FILE="${YAMABIKO_STATS_FILE:-/etc/yamabiko-stats}"
+
+server_list() {
+	# Prints "name<TAB>address" per server with an address.
+	for sec in $(uci -q show yamabiko 2>/dev/null | sed -n 's/^yamabiko\.\([^.=]*\)=server$/\1/p'); do
+		addr="$(uci -q get "yamabiko.$sec.address" 2>/dev/null)"
+		name="$(uci -q get "yamabiko.$sec.name" 2>/dev/null)"
+		[ -n "$addr" ] && printf '%s\t%s\n' "${name:-未命名服务器}" "$addr"
+	done
+}
+
+host_of() {
+	addr="$1"
+	case "$addr" in
+		'['*']'*) host="${addr#\[}"; echo "${host%%\]*}";;
+		*:*:*) echo "$addr";;  # bare IPv6
+		*:*) echo "${addr%:*}" ;;
+		*) echo "$addr" ;;
+	esac
+}
+
+# 1 = IPv6 default route bypasses the (IPv4) tunnel: LAN devices with
+# global IPv6 from the main router's RA/DHCPv6 would leak outside.
+ipv6_leak() {
+	tun="$(uci -q get yamabiko.main.tun_name 2>/dev/null)"; tun="${tun:-yama0}"
+	def6="$(ip -6 route show default 2>/dev/null | head -n 1)"
+	[ -n "$def6" ] || { echo 0; return; }
+	case "$def6" in *" dev $tun "*) echo 0 ;; *) echo 1 ;; esac
+}
+
+stats_lines() {
+	today="$(date +%F)"
+	cur="$(uci -q get yamabiko.main.current 2>/dev/null)"
+	today_rx=0; today_tx=0; srv_rx=0; srv_tx=0
+	if [ -f "$STATS_FILE" ]; then
+		while IFS='|' read -r d s rx tx; do
+			case "$rx" in ''|*[!0-9]*) continue ;; esac
+			case "$tx" in ''|*[!0-9]*) continue ;; esac
+			if [ "$d" = "$today" ]; then
+				today_rx=$((today_rx + rx)); today_tx=$((today_tx + tx))
+			fi
+			if [ -n "$cur" ] && [ "$s" = "$cur" ]; then
+				srv_rx=$((srv_rx + rx)); srv_tx=$((srv_tx + tx))
+			fi
+		done < "$STATS_FILE"
+	fi
+	# Add not-yet-flushed pending deltas from the monitor.
+	if [ -f /tmp/yamabiko-stats.state ]; then
+		pend_rx=0; pend_tx=0; pend_date=""; pend_server=""
+		. /tmp/yamabiko-stats.state 2>/dev/null
+		if [ "$pend_date" = "$today" ]; then
+			today_rx=$((today_rx + pend_rx)); today_tx=$((today_tx + pend_tx))
+		fi
+		if [ -n "$cur" ] && [ "$pend_server" = "$cur" ]; then
+			srv_rx=$((srv_rx + pend_rx)); srv_tx=$((srv_tx + pend_tx))
+		fi
+	fi
+	echo "today_rx=$today_rx"
+	echo "today_tx=$today_tx"
+	echo "server_rx=$srv_rx"
+	echo "server_tx=$srv_tx"
+}
+
+cmd_diag() {
+	tun="$(uci -q get yamabiko.main.tun_name 2>/dev/null)"; tun="${tun:-yama0}"
+	enabled="$(uci -q get yamabiko.main.enabled 2>/dev/null)"
+	echo "=== Yamabiko 自检 $(date '+%F %T') ==="
+	echo "版本：$(yamabiko_version)"
+	if [ "$enabled" = "1" ]; then echo "✓ 服务已启用"; else echo "✗ 服务未启用（设置里打开「启用」）"; fi
+	pid="$(pidof yamabiko 2>/dev/null | awk '{print $1}')"
+	if [ -n "$pid" ]; then echo "✓ 核心进程运行中 (PID $pid)"; else echo "✗ 核心进程未运行（看日志找原因）"; fi
+	if ip link show "$tun" >/dev/null 2>&1; then
+		addr="$(ip -o addr show dev "$tun" 2>/dev/null | awk '{print $4}' | head -n 1)"
+		if [ -n "$addr" ]; then echo "✓ TUN $tun 已启动，地址 $addr"; else echo "⚠ TUN $tun 存在但没有地址"; fi
+	else
+		echo "✗ TUN $tun 不存在（核心没起来或 kmod-tun 未装）"
+	fi
+	route_dev="$(ip route get 1.1.1.1 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1)"
+	if [ "$route_dev" = "$tun" ]; then
+		echo "✓ 默认流量走隧道 ($tun)"
+	elif [ -n "$route_dev" ]; then
+		echo "⚠ 1.1.1.1 走 $route_dev（国内直连时部分地址直连是正常的；全部不走隧道则检查分流/网关设置）"
+	else
+		echo "✗ 查不到默认路由"
+	fi
+	if nslookup www.baidu.com >/dev/null 2>&1; then
+		echo "✓ DNS 解析正常"
+	else
+		echo "✗ DNS 解析失败（检查主路由 DNS / 旁路由网关设置）"
+	fi
+	if iptables -w -m conntrack --ctstate ESTABLISHED -j ACCEPT -L FORWARD >/dev/null 2>&1; then
+		echo "✓ conntrack 模块正常"
+	else
+		echo "✗ 缺 conntrack 模块：opkg install iptables-mod-conntrack-extra（25.12 用 apk add）"
+	fi
+	count="$(server_list | wc -l)"
+	if [ "$count" -gt 0 ]; then
+		echo "✓ 服务器列表 $count 台，当前：$(uci -q get yamabiko.main.current 2>/dev/null)"
+	else
+		echo "✗ 服务器列表为空，先添加服务器"
+	fi
+	if [ "$(ipv6_leak)" = "1" ]; then
+		echo "⚠ IPv6 可能泄漏：IPv6 默认路由不走隧道，局域网设备拿到主路由 IPv6 后会绕过隧道。建议在主路由关 RA/DHCPv6，或设备关 IPv6。"
+	else
+		echo "✓ IPv6 无绕过隧道的默认路由"
+	fi
+	if logread 2>/dev/null | grep -i yamabiko | tail -n 50 | grep -q 'the exit takes streams'; then
+		echo "✓ 流模式已连接 (the exit takes streams)"
+	elif logread 2>/dev/null | grep -i yamabiko | tail -n 50 | grep -q 'PACKET MODE'; then
+		echo "⚠ 逐包模式：服务端没开 -streams"
+	else
+		echo "⚠ 日志里还没看到连接成功标志（the exit takes streams）"
+	fi
+	echo "把这页截图发给维护者即可定位问题（地址已隐藏）。"
+}
+
+cmd_speedtest() {
+	best=""; best_ms=""
+	server_list | while IFS="$(printf '\t')" read -r name addr; do
+		host="$(host_of "$addr")"
+		case "$host" in
+			*:*) out="$(ping6 -c 3 -W 2 "$host" 2>/dev/null)" ;;
+			*) out="$(ping -c 3 -W 2 "$host" 2>/dev/null)" ;;
+		esac
+		ms="$(printf '%s' "$out" | sed -n 's/.*avg[^=]*= [0-9.]*\/\([0-9.]*\)\/.*/\1/p' | head -n 1)"
+		if [ -n "$ms" ]; then
+			echo "result=$name|$ms"
+		else
+			echo "result=$name|timeout"
+		fi
+	done
+}
+
+cmd_switch() {
+	name="$1"
+	[ -n "$name" ] || { echo "用法：switch <服务器名称>"; return 1; }
+	found=0
+	for sec in $(uci -q show yamabiko 2>/dev/null | sed -n 's/^yamabiko\.\([^.=]*\)=server$/\1/p'); do
+		[ "$(uci -q get "yamabiko.$sec.name" 2>/dev/null)" = "$name" ] && found=1
+	done
+	[ "$found" = "1" ] || { echo "没有名为「$name」的服务器"; return 1; }
+	uci set yamabiko.main.current="$name" && uci commit yamabiko || return 1
+	/etc/init.d/yamabiko restart >/dev/null 2>&1
+	echo "已切换到「$name」并重启服务。"
+}
+
+cmd_export() {
+	# Full UCI config (contains passwords; UI warns before download).
+	cat /etc/config/yamabiko
+}
+
+cmd_import() {
+	src="${1:-/tmp/yamabiko-import.conf}"
+	[ -f "$src" ] || { echo "找不到导入文件"; return 1; }
+	if ! grep -q "^config yamabiko" "$src"; then
+		echo "文件不是 yamabiko 配置（缺少 config yamabiko），已取消导入。"
+		return 1
+	fi
+	if grep -Eq '^[[:space:]]*(config|option|list)[[:space:]]' "$src" && \
+	   grep -vqE '^[[:space:]]*(config|option|list|#|$)' "$src"; then
+		echo "文件含有非 UCI 配置行，已取消导入。"
+		return 1
+	fi
+	cp /etc/config/yamabiko "/etc/config/yamabiko.bak-$(date +%Y%m%d%H%M%S)" 2>/dev/null
+	cp "$src" /etc/config/yamabiko && chmod 600 /etc/config/yamabiko || return 1
+	/usr/libexec/yamabiko-migrate 2>/dev/null
+	rm -f "$src"
+	if [ "$(uci -q get yamabiko.main.enabled 2>/dev/null)" = "1" ]; then
+		/etc/init.d/yamabiko restart >/dev/null 2>&1
+	fi
+	echo "导入完成，旧配置已备份为 /etc/config/yamabiko.bak-*。"
+}
+
 
 cmd_log() {
 	logread 2>/dev/null | grep -i yamabiko | tail -n 100
@@ -174,6 +353,11 @@ cmd_update() {
 
 case "$1" in
 	status) cmd_status ;;
+	diag) cmd_diag ;;
+	speedtest) cmd_speedtest ;;
+	switch) shift; cmd_switch "$@" ;;
+	export) cmd_export ;;
+	import) shift; cmd_import "$@" ;;
 	log) cmd_log ;;
 	version) yamabiko_version ;;
 	update) shift; cmd_update "$@" ;;
@@ -181,7 +365,7 @@ case "$1" in
 		/etc/init.d/yamabiko "$1"
 		;;
 	*)
-		echo "usage: $0 {status|log|version|update [version]|start|stop|restart|enable|disable|reload}" >&2
+		echo "usage: $0 {status|diag|speedtest|switch <name>|export|import|log|version|update [version]|start|stop|restart|enable|disable|reload}" >&2
 		exit 1
 		;;
 esac

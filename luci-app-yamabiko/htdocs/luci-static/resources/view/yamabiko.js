@@ -128,6 +128,11 @@ return view.extend({
 				html += '<br/>模式：' + (st.mode === 'streams' ? 'TCP 流模式' : '逐包模式（服务端未开 -streams）');
 			html += '<br/>TUN：' + esc(st.tun || 'yama0') + (st.tun_up === '1' ? ' 已启动 ' + esc(st.addr || '') : ' 未启动');
 			if (st.rx_bytes) html += '<br/>流量：↓ ' + humanBytes(st.rx_bytes) + ' / ↑ ' + humanBytes(st.tx_bytes);
+			if (st.today_rx !== undefined)
+				html += '<br/>今日流量：↓ ' + humanBytes(st.today_rx) + ' / ↑ ' + humanBytes(st.today_tx) +
+					'；当前服务器累计：↓ ' + humanBytes(st.server_rx) + ' / ↑ ' + humanBytes(st.server_tx);
+			if (st.ipv6_leak === '1')
+				html += '<br/><span style="color:orange"><strong>IPv6 可能泄漏</strong>：IPv6 默认路由不走隧道，局域网设备可能绕过。建议主路由关 RA/DHCPv6 或设备关 IPv6，点「一键诊断」看详情。</span>';
 			if (st.conntrack === '0')
 				html += '<br/><span style="color:orange"><strong>缺 conntrack 模块</strong>，局域网转发规则加不上。SSH 执行：<code>opkg update &amp;&amp; opkg install iptables-mod-conntrack-extra</code>（25.12 用 apk add），装完重启服务。</span>';
 			return html;
@@ -177,6 +182,99 @@ return view.extend({
 				});
 			};
 			return showLog();
+		};
+
+		o = s.option(form.Button, '_diag', _('一键诊断'));
+		o.inputtitle = _('诊断');
+		o.description = _('检查进程、TUN、路由、DNS、conntrack、IPv6 泄漏，结论可截图反馈。');
+		o.onclick = function() {
+			return ctl(['diag']).then(function(out) {
+				ui.showModal(_('Yamabiko 自检'), [
+					E('pre', { 'style': 'max-height:60vh;overflow:auto;white-space:pre-wrap' }, out || _('无输出')),
+					closeButton()
+				]);
+			});
+		};
+
+		o = s.option(form.Button, '_speedtest', _('测速选最快'));
+		o.inputtitle = _('测速');
+		o.description = _('逐台 ping 服务器（只显示名称），测完可一键切到最快的。');
+		o.onclick = function() {
+			notify(_('正在逐台测速……'));
+			return ctl(['speedtest']).then(function(out) {
+				var rows = [], best = null;
+				(out || '').split('\n').forEach(function(line) {
+					var m = line.match(/^result=(.*)\|(timeout|[0-9.]+)$/);
+					if (!m) return;
+					rows.push({ name: m[1], ms: m[2] });
+					if (m[2] !== 'timeout' && (!best || parseFloat(m[2]) < parseFloat(best.ms)))
+						best = { name: m[1], ms: m[2] };
+				});
+				var body = rows.length
+					? rows.map(function(r) {
+						return r.name + '：' + (r.ms === 'timeout' ? '超时' : r.ms + ' ms');
+					}).join('\n')
+					: _('没有可测的服务器');
+				var buttons = [];
+				if (best) {
+					buttons.push(E('button', {
+						'class': 'btn cbi-button cbi-button-positive',
+						'click': function() {
+							return ctl(['switch', best.name]).then(function(res) {
+								ui.hideModal();
+								notify(res || _('已切换'));
+								setTimeout(function() { window.location.reload(); }, 1500);
+							});
+						}
+					}, _('切到最快：') + best.name + ' (' + best.ms + ' ms)'));
+					buttons.push(' ');
+				}
+				buttons.push(E('button', {
+					'class': 'btn cbi-button',
+					'click': ui.hideModal
+				}, _('关闭')));
+				ui.showModal(_('服务器测速'), [
+					E('pre', body),
+					E('div', { 'class': 'right' }, buttons)
+				]);
+			});
+		};
+
+		o = s.option(form.Button, '_export', _('导出配置备份'));
+		o.inputtitle = _('导出');
+		o.description = _('导出服务器列表和设置。备份文件含服务器密码，请妥善保管，不要发给别人。');
+		o.onclick = function() {
+			return ctl(['export']).then(function(out) {
+				var blob = new Blob([out], { type: 'text/plain' });
+				var a = document.createElement('a');
+				a.href = URL.createObjectURL(blob);
+				a.download = 'yamabiko-backup.conf';
+				a.click();
+				URL.revokeObjectURL(a.href);
+				notify(_('已导出。文件含密码，请妥善保管。'));
+			});
+		};
+
+		o = s.option(form.Button, '_import', _('导入配置备份'));
+		o.inputtitle = _('导入');
+		o.description = _('从备份文件恢复服务器列表和设置，旧配置会自动备份。');
+		o.onclick = function() {
+			var input = E('input', { 'type': 'file', 'accept': '.conf,.txt' });
+			input.addEventListener('change', function() {
+				var file = input.files && input.files[0];
+				if (!file) return;
+				file.text().then(function(text) {
+					return fs.write('/tmp/yamabiko-import.conf', text);
+				}).then(function() {
+					return ctl(['import']);
+				}).then(function(out) {
+					notify(out || _('导入完成'));
+					setTimeout(function() { window.location.reload(); }, 1500);
+				}).catch(function(e) {
+					notify(_('导入失败：') + e);
+				});
+			});
+			input.click();
 		};
 
 		s = m.section(form.NamedSection, 'main', 'yamabiko', _('设置'));
@@ -249,6 +347,10 @@ return view.extend({
 		o = s.option(form.Flag, 'lan_gateway', _('局域网设备走隧道'));
 		o.default = '1';
 		o.description = _('yamabiko 网关带局域网设备进隧道（国内地址仍直连）。关掉则只有路由器本身走隧道。');
+
+		o = s.option(form.Flag, 'watchdog', _('看门狗自动重启'));
+		o.default = '1';
+		o.description = _('核心进程或隧道异常时自动重启服务（带退避，原因记入日志）。');
 
 		o = s.option(form.Flag, 'verbose', _('详细日志'));
 		o.default = '0';

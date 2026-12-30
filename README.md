@@ -42,8 +42,11 @@ tsubasa-tun 客户端，yamabiko 有三个优势：
 linux-amd64 / linux-arm64 预编译核心）。32 位 ARM、mips、riscv64
 暂不支持。
 
-当前版本 313.91，与 310 / 312 / 313 同代际的服务端互通；
-新功能需要 VPS 服务端同步升级到 313.91。
+当前版本 314.03（r9），与 310 / 312 / 313 服务端互通，
+不用为互通强制同步升级服务端；但 314.03 含安全修复
+（恶意/被入侵服务端可窃取其他节点密码、单个数据包可
+打掉客户端，持密码者也可打掉服务端），建议 VPS 服务端
+也同步升级到 314.03。
 
 ## 安装
 
@@ -53,14 +56,14 @@ linux-amd64 / linux-arm64 预编译核心）。32 位 ARM、mips、riscv64
 ```sh
 # OpenWrt 24.10 及更早（ipk）
 opkg update
-opkg install yamabiko_313.91-7_x86_64.ipk luci-app-yamabiko_313.91-7_all.ipk
+opkg install yamabiko_314.03-9_x86_64.ipk luci-app-yamabiko_314.03-9_all.ipk
 # aarch64 路由器改用：
-# opkg install --force-architecture yamabiko_313.91-7_aarch64_generic.ipk luci-app-yamabiko_313.91-7_all.ipk
+# opkg install --force-architecture yamabiko_314.03-9_aarch64_generic.ipk luci-app-yamabiko_314.03-9_all.ipk
 
 # OpenWrt 25.12+（apk，未签名包必须加 --allow-untrusted，LuCI 上传装不了）
 apk update
-apk add --allow-untrusted ./yamabiko-313.91-r7-x86_64.apk ./luci-app-yamabiko-313.91-r7.apk
-# aarch64 路由器改用 yamabiko-313.91-r7-aarch64_generic.apk
+apk add --allow-untrusted ./yamabiko-314.03-r9-x86_64.apk ./luci-app-yamabiko-314.03-r9.apk
+# aarch64 路由器改用 yamabiko-314.03-r9-aarch64_generic.apk
 ```
 
 依赖（kmod-tun、ip-full、iptables-nft、iptables-mod-conntrack-extra、curl、ca-bundle）会由
@@ -162,12 +165,22 @@ opkg remove luci-app-yamabiko yamabiko   # 24.10 及更早
 apk del luci-app-yamabiko yamabiko       # 25.12+
 ```
 
+
+## r9 新增
+
+- **一键诊断**：进程/TUN/路由/DNS/conntrack/IPv6 泄漏自检，中文结论可截图反馈
+- **测速选最快**：逐台测延迟（只显示名称），一键切到最快服务器
+- **看门狗**：核心/TUN 异常自动重启（退避防刷，原因记日志），设置里可关
+- **流量统计**：今日 + 当前服务器累计，持久化 `/etc/yamabiko-stats`（5 分钟落盘一次）
+- **配置备份/导入**：导出含密码请妥善保管；导入自动备份旧配置
+- **IPv6 防泄漏检查**：IPv6 默认路由绕过隧道时状态区警告并给修复建议
+
 ## 实验版（单独维护）
 
-正式版（`main` 分支）与实验版（`exp` 分支）**分开维护**：
+正式版（`main` 分支）与实验版 **分开维护**（实验版分支已删除，仅保留 Pre-release 包）：
 
 - **正式版**：只跟随上游核心版本升级，不加入 Windows 面板类功能；
-  发布为普通 Release（如 `v313.91`，当前 r7）。
+  发布为普通 Release（如 `v314.03`，当前 r9）。
 - **实验版**：在正式版基础上加入 Windows 面板同款功能（多节点无缝
   切换/自动故障转移、`tsubasa://` 链接导入、面板状态、规则表等），
   跟随核心版本 + 面板功能迭代；只发布为 **Pre-release**

@@ -2,15 +2,26 @@
 	"luci-app-yamabiko": {
 		"description": "Grant access to yamabiko configuration and helper",
 		"read": {
-			"uci": [ "yamabiko" ],
+			"uci": [
+				"yamabiko"
+			],
 			"file": {
-				"/usr/libexec/yamabiko-ctl": [ "exec" ]
+				"/usr/libexec/yamabiko-ctl": [
+					"exec"
+				]
 			}
 		},
 		"write": {
-			"uci": [ "yamabiko" ],
+			"uci": [
+				"yamabiko"
+			],
 			"file": {
-				"/usr/libexec/yamabiko-ctl": [ "exec" ]
+				"/usr/libexec/yamabiko-ctl": [
+					"exec"
+				],
+				"/tmp/yamabiko-import.conf": [
+					"write"
+				]
 			}
 		}
 	}
