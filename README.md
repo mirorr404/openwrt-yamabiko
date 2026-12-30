@@ -42,8 +42,8 @@ tsubasa-tun 客户端，yamabiko 有三个优势：
 linux-amd64 / linux-arm64 预编译核心）。32 位 ARM、mips、riscv64
 暂不支持。
 
-当前版本 313.71，与 310 / 312 / 313 同代际的服务端互通；
-新功能需要 VPS 服务端同步升级到 313.71。
+当前版本 313.90，与 310 / 312 / 313 同代际的服务端互通；
+新功能需要 VPS 服务端同步升级到 313.90。
 
 ## 安装
 
@@ -53,14 +53,14 @@ linux-amd64 / linux-arm64 预编译核心）。32 位 ARM、mips、riscv64
 ```sh
 # OpenWrt 24.10 及更早（ipk）
 opkg update
-opkg install yamabiko_313.71-4_x86_64.ipk luci-app-yamabiko_313.71-4_all.ipk
+opkg install yamabiko_313.90-5_x86_64.ipk luci-app-yamabiko_313.90-5_all.ipk
 # aarch64 路由器改用：
-# opkg install --force-architecture yamabiko_313.71-4_aarch64_generic.ipk luci-app-yamabiko_313.71-4_all.ipk
+# opkg install --force-architecture yamabiko_313.90-5_aarch64_generic.ipk luci-app-yamabiko_313.90-5_all.ipk
 
 # OpenWrt 25.12+（apk，未签名包必须加 --allow-untrusted，LuCI 上传装不了）
 apk update
-apk add --allow-untrusted ./yamabiko-313.71-r4-x86_64.apk ./luci-app-yamabiko-313.71-r4.apk
-# aarch64 路由器改用 yamabiko-313.71-r4-aarch64_generic.apk
+apk add --allow-untrusted ./yamabiko-313.90-r5-x86_64.apk ./luci-app-yamabiko-313.90-r5.apk
+# aarch64 路由器改用 yamabiko-313.90-r5-aarch64_generic.apk
 ```
 
 依赖（kmod-tun、ip-full、iptables-nft、curl、ca-bundle）会由
