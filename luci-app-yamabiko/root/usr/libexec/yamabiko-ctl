@@ -20,6 +20,16 @@ cmd_status() {
 	echo "running=$([ -n "$pid" ] && echo 1 || echo 0)"
 	echo "pid=${pid:-}"
 	echo "version=$(yamabiko_version)"
+	cur="$(uci -q get yamabiko.main.current 2>/dev/null)"
+	if [ -n "$cur" ]; then
+		sname="$(uci -q get "yamabiko.$cur.name" 2>/dev/null)"
+		saddr="$(uci -q get "yamabiko.$cur.address" 2>/dev/null)"
+		[ -n "$saddr" ] && echo "server=${sname:-$cur} ($saddr)"
+	fi
+	if [ -z "$cur" ] || [ -z "${saddr:-}" ]; then
+		saddr="$(uci -q get yamabiko.main.server 2>/dev/null)"
+		[ -n "$saddr" ] && echo "server=默认 ($saddr)"
+	fi
 	echo "tun=$tun"
 	if ip link show "$tun" >/dev/null 2>&1; then
 		echo "tun_up=1"

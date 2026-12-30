@@ -53,14 +53,14 @@ linux-amd64 / linux-arm64 预编译核心）。32 位 ARM、mips、riscv64
 ```sh
 # OpenWrt 24.10 及更早（ipk）
 opkg update
-opkg install yamabiko_313.71-1_x86_64.ipk luci-app-yamabiko_313.71-1_all.ipk
+opkg install yamabiko_313.71-2_x86_64.ipk luci-app-yamabiko_313.71-2_all.ipk
 # aarch64 路由器改用：
-# opkg install --force-architecture yamabiko_313.71-1_aarch64_generic.ipk luci-app-yamabiko_313.71-1_all.ipk
+# opkg install --force-architecture yamabiko_313.71-2_aarch64_generic.ipk luci-app-yamabiko_313.71-2_all.ipk
 
 # OpenWrt 25.12+（apk，未签名包必须加 --allow-untrusted，LuCI 上传装不了）
 apk update
-apk add --allow-untrusted ./yamabiko-313.71-r1-x86_64.apk ./luci-app-yamabiko-313.71-r1.apk
-# aarch64 路由器改用 yamabiko-313.71-r1-aarch64_generic.apk
+apk add --allow-untrusted ./yamabiko-313.71-r2-x86_64.apk ./luci-app-yamabiko-313.71-r2.apk
+# aarch64 路由器改用 yamabiko-313.71-r2-aarch64_generic.apk
 ```
 
 依赖（kmod-tun、ip-full、iptables-nft、curl、ca-bundle）会由
@@ -79,8 +79,24 @@ TSUBASA_PASSWORD='换成你的长随机密码' \
 
 ### 2. 路由器上填客户端
 
-LuCI **服务 → Yamabiko**：填服务器地址（`vps.example.com:15300`）
+LuCI **服务 → Yamabiko**：填默认服务器地址（`vps.example.com:15300`）
 和相同密码，启用，保存并应用。
+
+**多服务器**：页面下方「服务器列表」可添加多台服务端（名称 /
+地址 / 密码，密码留空则用默认密码），在「当前服务器」下拉里
+切换，保存并应用后重启生效。旧版单服务器配置升级后不用迁移，
+继续用默认服务器地址；删掉当前服务器会自动回退到默认。命令行
+等价配置：
+
+```sh
+uci add yamabiko server
+uci set yamabiko.@server[-1].name='东京 VPS'
+uci set yamabiko.@server[-1].address='vps2.example.com:15300'
+uci set yamabiko.@server[-1].password='该服务器的密码'
+uci set yamabiko.main.current="$(uci show yamabiko | sed -n 's/^yamabiko\.\(cfg[0-9a-f]*\)=server$/\1/p' | tail -1)"
+uci commit yamabiko
+/etc/init.d/yamabiko restart
+```
 
 日志里出现 `the exit takes streams` 说明流模式生效；
 出现 `PACKET MODE, NOT STREAMS` 说明服务端没开 `-streams`。

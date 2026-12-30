@@ -3,6 +3,7 @@
 'require form';
 'require fs';
 'require ui';
+'require uci';
 
 function ctl(args) {
 	return fs.exec('/usr/libexec/yamabiko-ctl', args).then(function(res) {
@@ -16,10 +17,14 @@ function notify(text) {
 
 return view.extend({
 	load: function() {
-		return ctl(['status']).catch(function() { return ''; });
+		return Promise.all([
+			ctl(['status']).catch(function() { return ''; }),
+			uci.load('yamabiko')
+		]);
 	},
 
-	render: function(statusText) {
+	render: function(data) {
+		var statusText = data[0];
 		var m, s, o;
 		var st = {};
 		(statusText || '').split('\n').forEach(function(line) {
@@ -42,6 +47,7 @@ return view.extend({
 				? '<span style="color:green"><strong>运行中</strong></span> (PID ' + (st.pid || '?') + ')'
 				: '<span style="color:red"><strong>未运行</strong></span>';
 			html += '<br/>版本：' + (st.version || 'not installed');
+			if (st.server) html += '<br/>当前服务器：' + st.server;
 			html += '<br/>TUN：' + (st.tun || 'yama0') + (st.tun_up === '1' ? ' 已启动 ' + (st.addr || '') : ' 未启动');
 			if (st.rx_bytes) html += '<br/>流量：↓ ' + st.rx_bytes + ' B / ↑ ' + st.tx_bytes + ' B';
 			return html;
@@ -82,13 +88,23 @@ return view.extend({
 		o = s.option(form.Flag, 'enabled', _('启用'));
 		o.rmempty = false;
 
-		o = s.option(form.Value, 'server', _('服务器地址'));
-		o.placeholder = 'vps.example.com:15300';
-		o.description = _('VPS 上 tsubasa-tun 服务端的地址:端口。');
+		o = s.option(form.ListValue, 'current', _('当前服务器'));
+		o.value('', _('默认服务器（下方地址）'));
+		uci.sections('yamabiko', 'server').forEach(function(sec) {
+			o.value(sec['.name'],
+				(sec.name || sec.address || sec['.name']) +
+				(sec.address ? ' (' + sec.address + ')' : ''));
+		});
+		o.default = '';
+		o.description = _('在下方「服务器列表」里添加多台服务器，这里选当前用的，保存并应用后重启生效。');
 
-		o = s.option(form.Value, 'password', _('密码'));
+		o = s.option(form.Value, 'server', _('默认服务器地址'));
+		o.placeholder = 'vps.example.com:15300';
+		o.description = _('未添加服务器列表、或当前服务器选「默认」时使用。旧版单服务器配置升级后继续用这里，不用迁移。');
+
+		o = s.option(form.Value, 'password', _('默认密码'));
 		o.password = true;
-		o.description = _('两端必须一致。建议用长随机字符串，不要和其它服务共用。');
+		o.description = _('两端必须一致。服务器列表里没填密码的服务器也用这个。建议用长随机字符串，不要和其它服务共用。');
 
 		o = s.option(form.ListValue, 'domestic', _('国内直连'));
 		o.value('cn', _('中国大陆地址直连'));
@@ -132,6 +148,24 @@ return view.extend({
 
 		o = s.option(form.Flag, 'verbose', _('详细日志'));
 		o.default = '0';
+
+		s = m.section(form.GridSection, 'server', _('服务器列表'));
+		s.addremove = true;
+		s.anonymous = true;
+		s.sortable = true;
+		s.description = _('添加多台 tsubasa 服务端，在上方「当前服务器」里切换。删除当前正在用的服务器后会自动回退到默认服务器。');
+
+		o = s.option(form.Value, 'name', _('名称'));
+		o.placeholder = _('如：东京 VPS');
+		o.rmempty = false;
+
+		o = s.option(form.Value, 'address', _('地址'));
+		o.placeholder = 'vps.example.com:15300';
+		o.rmempty = false;
+
+		o = s.option(form.Value, 'password', _('密码'));
+		o.password = true;
+		o.description = _('留空则用上方默认密码。');
 
 		return m.render();
 	}
