@@ -162,8 +162,23 @@ opkg remove luci-app-yamabiko yamabiko   # 24.10 及更早
 apk del luci-app-yamabiko yamabiko       # 25.12+
 ```
 
+## 实验版（单独维护）
+
+正式版（`main` 分支）与实验版（`exp` 分支）**分开维护**：
+
+- **正式版**：只跟随上游核心版本升级，不加入 Windows 面板类功能；
+  发布为普通 Release（如 `v313.91`，当前 r7）。
+- **实验版**：在正式版基础上加入 Windows 面板同款功能（多节点无缝
+  切换/自动故障转移、`tsubasa://` 链接导入、面板状态、规则表等），
+  跟随核心版本 + 面板功能迭代；只发布为 **Pre-release**
+  （如 [`v313.91-r8-exp`](https://github.com/mirorr404/openwrt-yamabiko/releases/tag/v313.91-r8-exp)），
+  未经充分真机验证，尝鲜用，出问题请回正式版。
+- 两条线分别发 Release / Pre-release，互不覆盖；实验版功能验证
+  稳定后才考虑合入正式版。
+
 ## 许可证
 
 上游 yamabiko / tsubasa：PolyForm Noncommercial License 1.0.0
 （见 LICENSE / NOTICE）。本仓库的打包脚本和 LuCI 界面同样按
 该许可证分发。
+
