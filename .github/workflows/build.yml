@@ -93,7 +93,7 @@ jobs:
             gh release upload "$tag" dist/*.ipk dist/*.apk dist/SHA256SUMS --clobber
             # Remove stale assets from older revisions of this release,
             # keeping only the files just uploaded.
-            keep=" $(cd dist && ls) "
+            keep=" $(cd dist && ls | tr '\n' ' ') "
             for asset in $(gh release view "$tag" --json assets --jq '.assets[].name'); do
               case "$keep" in
                 *" $asset "*) ;;
