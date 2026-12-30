@@ -42,7 +42,7 @@ tsubasa-tun 客户端，yamabiko 有三个优势：
 linux-amd64 / linux-arm64 预编译核心）。32 位 ARM、mips、riscv64
 暂不支持。
 
-当前版本 314.03（r15），与 310 / 312 / 313 服务端互通，
+当前版本 314.03（r16），与 310 / 312 / 313 服务端互通，
 不用为互通强制同步升级服务端；但 314.03 含安全修复
 （恶意/被入侵服务端可窃取其他节点密码、单个数据包可
 打掉客户端，持密码者也可打掉服务端），建议 VPS 服务端
@@ -56,21 +56,25 @@ linux-amd64 / linux-arm64 预编译核心）。32 位 ARM、mips、riscv64
 ```sh
 # OpenWrt 24.10 及更早（ipk）
 opkg update
-opkg install yamabiko_314.03-15_x86_64.ipk luci-app-yamabiko_314.03-15_all.ipk
+opkg install yamabiko_314.03-16_x86_64.ipk luci-app-yamabiko_314.03-16_all.ipk
 # aarch64 路由器改用：
-# opkg install --force-architecture yamabiko_314.03-15_aarch64_generic.ipk luci-app-yamabiko_314.03-15_all.ipk
+# opkg install --force-architecture yamabiko_314.03-16_aarch64_generic.ipk luci-app-yamabiko_314.03-16_all.ipk
 
 # OpenWrt 25.12+（apk，未签名包必须加 --allow-untrusted，LuCI 上传装不了）
 apk update
-apk add --allow-untrusted ./yamabiko-314.03-r15-x86_64.apk ./luci-app-yamabiko-314.03-r15.apk
-# aarch64 路由器改用 yamabiko-314.03-r15-aarch64_generic.apk
+apk add --allow-untrusted ./yamabiko-314.03-r16-x86_64.apk ./luci-app-yamabiko-314.03-r16.apk
+# aarch64 路由器改用 yamabiko-314.03-r16-aarch64_generic.apk
 ```
 
-依赖（kmod-tun、ip-full、nftables、curl、ca-bundle）会由包管理器自动装。
-插件自身的局域网转发/IPv6 拦截规则是 nft 原生表（`inet yamabiko` /
-`inet yamabiko_ipv6`），不需要 iptables 或 conntrack 扩展包。注意：
-上游 yamabiko 核心自身的 netcfg 可能仍调用 iptables，日志里若出现
-conntrack 相关警告，那是核心自身行为，不影响插件的 nft 规则。
+依赖（kmod-tun、ip-full、iptables-nft、curl、ca-bundle）会由包管理器自动装。
+插件自身的局域网转发/IPv6 拦截规则与上游同步使用 iptables 独立链
+（filter/nat 的 `YAMABIKO`：LAN↔TUN 转发 + TUN 出口 masquerade；
+ip6tables 的 `YAMABIKO6`：放行进隧道/链路本地/ULA/组播、拒绝其余转发），
+停止/禁用自动清理，从 r15 升级会自动删掉旧 nft 表
+（`inet yamabiko` / `inet yamabiko_ipv6`）残留。**不依赖
+iptables-mod-conntrack-extra**（部分 24.10 源没有，装不上）：
+established/related 规则是尽力而为，无 conntrack 匹配模块时自动跳过，
+回程流量靠 TUN 接口规则放行，不影响转发。
 
 ## 使用
 
@@ -171,14 +175,14 @@ apk del luci-app-yamabiko yamabiko       # 25.12+
 
 ## r9 新增
 
-- **一键诊断**：进程/TUN/路由/DNS/nft 转发/IPv6 泄漏自检，中文结论可截图反馈
+- **一键诊断**：进程/TUN/路由/DNS/iptables 转发/IPv6 泄漏自检，中文结论可截图反馈
 - **测速选最快**：逐台测延迟（只显示名称），一键切到最快服务器
 - **看门狗**：核心/TUN 异常自动重启（退避防刷，原因记日志），设置里可关
 - **流量统计**：今日 + 当前服务器累计，持久化 `/etc/yamabiko-stats`（5 分钟落盘一次）
 - **配置备份/导入**：导出含密码请妥善保管；导入自动备份旧配置
 - **IPv6 防泄漏检查**：IPv6 默认路由绕过隧道时状态区警告并给修复建议
 
-## r10–r15
+## r10–r16
 
 - r10：修 conntrack 误报（旧检测命令非法，装了也报缺），安装提示按 apk/opkg 自动选
 - r11：IPv6 防泄漏三档（只警告/拦截/关闭检查，默认只警告）；拦截模式服务运行时用
@@ -188,14 +192,18 @@ apk del luci-app-yamabiko yamabiko       # 25.12+
 - r12/r13：状态提示分清原因；服务未启用时不再显示 IPv6 拦截待启用段
 - r14：去掉 iptables-mod-conntrack-extra 硬依赖（部分 24.10 源没有，装不上）
 - r15：插件转发/IPv6 规则改 nft 原生表，依赖改 nftables，状态/诊断改查 nft，
-  不再报缺 conntrack；核心 netcfg 若仍调 iptables 属上游行为（见安装节）
+  不再报缺 conntrack；核心 netcfg 若仍调 iptables 属上游行为
+- r16：插件转发/IPv6 规则改回 iptables 独立链（YAMABIKO/YAMABIKO6）与上游
+  同步，依赖改 iptables-nft，状态/诊断改查 iptables；仍不加
+  iptables-mod-conntrack-extra 依赖，established/related 无匹配模块时
+  自动跳过；升级自动清理 r15 的 nft 表残留
 
 ## 实验版（单独维护）
 
 正式版（`main` 分支）与实验版 **分开维护**（实验版分支已删除，仅保留 Pre-release 包）：
 
 - **正式版**：只跟随上游核心版本升级，不加入 Windows 面板类功能；
-  发布为普通 Release（如 `v314.03`，当前 r15）。
+  发布为普通 Release（如 `v314.03`，当前 r16）。
 - **实验版**：在正式版基础上加入 Windows 面板同款功能（多节点无缝
   切换/自动故障转移、`tsubasa://` 链接导入、面板状态、规则表等），
   跟随核心版本 + 面板功能迭代；只发布为 **Pre-release**
