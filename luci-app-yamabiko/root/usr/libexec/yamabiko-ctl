@@ -124,75 +124,6 @@ cmd_status() {
 	fi
 }
 
-SOCK="/var/etc/yamabiko/yamabiko.sock"
-
-# The same control socket the Windows/Linux panel talks to.
-panel_get() {
-	curl -s --max-time 5 --unix-socket "$SOCK" "http://localhost$1" 2>/dev/null
-}
-
-cmd_panel() { panel_get /status; }
-cmd_connections() { panel_get /connections; }
-cmd_names() { panel_get /names; }
-
-url_escape() {
-	printf '%s' "$1" | sed -e 's/%/%25/g' -e 's/ /%20/g' -e 's/&/%26/g' \
-		-e 's/=/%3D/g' -e 's/?/%3F/g' -e 's/#/%23/g' -e 's/+/%2B/g'
-}
-
-# Seamless switch like the panel: the new server is reached beside the
-# old one and traffic moves only once it answers; no restart, the
-# adapter/routes/DNS stay. Falls back to just recording the choice
-# when the core is not running.
-cmd_switch() {
-	name="$1"
-	[ -n "$name" ] || { echo "usage: $0 switch <服务器名称>"; return 1; }
-	found=0
-	for sec in $(uci -q show yamabiko 2>/dev/null | sed -n 's/^yamabiko\.\([^.=]*\)=server$/\1/p'); do
-		[ "$(uci -q get "yamabiko.$sec.name" 2>/dev/null)" = "$name" ] && found=1
-	done
-	[ "$found" = "1" ] || { echo "服务器列表里没有「$name」"; return 1; }
-	if [ -S "$SOCK" ]; then
-		out="$(curl -s --max-time 25 -X POST --unix-socket "$SOCK" \
-			"http://localhost/switch?exit=$(url_escape "$name")" 2>/dev/null)"
-		case "$out" in
-			*'"active"'*|*ok*|'') ;;
-			*) echo "切换未确认：$out"; return 1 ;;
-		esac
-	fi
-	uci set yamabiko.main.current="$name" && uci commit yamabiko
-	echo "已切换到「$name」（新连接走新服务器，已有连接在旧服务器上结束）"
-}
-
-# ICMP latency to each server (name only in output, address masked by
-# omission). The panel's RTT in status is the tunnel's own measure;
-# this is for choosing before connecting.
-cmd_test() {
-	for sec in $(uci -q show yamabiko 2>/dev/null | sed -n 's/^yamabiko\.\([^.=]*\)=server$/\1/p'); do
-		addr="$(uci -q get "yamabiko.$sec.address" 2>/dev/null)"
-		name="$(uci -q get "yamabiko.$sec.name" 2>/dev/null)"
-		[ -n "$addr" ] || continue
-		host="${addr%:*}"; host="${host#[}"; host="${host%]}"
-		ms="$(ping -c 3 -W 2 "$host" 2>/dev/null | sed -n 's|.*= [0-9.]*/\([0-9.]*\)/.*|\1|p')"
-		if [ -n "$ms" ]; then
-			echo "$name：${ms} ms"
-		else
-			echo "$name：不通（ICMP 可能被禁，不代表隧道不通）"
-		fi
-	done
-}
-
-cmd_check_update() {
-	loc="$(curl -sI --max-time 15 https://github.com/AFK-in-RL/yamabiko/releases/latest 2>/dev/null | sed -n 's/^[Ll]ocation:.*\/v\([0-9.]*\).*/\1/p' | tr -d '\r')"
-	if [ -z "$loc" ]; then
-		echo "查不到上游最新版（路由器能否访问 GitHub？）"
-	elif [ "$loc" = "$DEFAULT_VERSION" ]; then
-		echo "已是最新版 $DEFAULT_VERSION"
-	else
-		echo "上游最新版 $loc，本机 $DEFAULT_VERSION。插件更新见 GitHub Releases，或 yamabiko-ctl update $loc 只换核心。"
-	fi
-}
-
 cmd_log() {
 	logread 2>/dev/null | grep -i yamabiko | tail -n 100
 }
@@ -243,12 +174,6 @@ cmd_update() {
 
 case "$1" in
 	status) cmd_status ;;
-	panel) cmd_panel ;;
-	connections) cmd_connections ;;
-	names) cmd_names ;;
-	switch) shift; cmd_switch "$@" ;;
-	test) cmd_test ;;
-	check-update) cmd_check_update ;;
 	log) cmd_log ;;
 	version) yamabiko_version ;;
 	update) shift; cmd_update "$@" ;;
@@ -256,7 +181,7 @@ case "$1" in
 		/etc/init.d/yamabiko "$1"
 		;;
 	*)
-		echo "usage: $0 {status|panel|connections|names|switch <name>|test|check-update|log|version|update [version]|start|stop|restart|enable|disable|reload}" >&2
+		echo "usage: $0 {status|log|version|update [version]|start|stop|restart|enable|disable|reload}" >&2
 		exit 1
 		;;
 esac

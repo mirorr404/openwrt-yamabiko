@@ -53,14 +53,14 @@ linux-amd64 / linux-arm64 预编译核心）。32 位 ARM、mips、riscv64
 ```sh
 # OpenWrt 24.10 及更早（ipk）
 opkg update
-opkg install yamabiko_313.91-8_x86_64.ipk luci-app-yamabiko_313.91-8_all.ipk
+opkg install yamabiko_313.91-7_x86_64.ipk luci-app-yamabiko_313.91-7_all.ipk
 # aarch64 路由器改用：
-# opkg install --force-architecture yamabiko_313.91-8_aarch64_generic.ipk luci-app-yamabiko_313.91-8_all.ipk
+# opkg install --force-architecture yamabiko_313.91-7_aarch64_generic.ipk luci-app-yamabiko_313.91-7_all.ipk
 
 # OpenWrt 25.12+（apk，未签名包必须加 --allow-untrusted，LuCI 上传装不了）
 apk update
-apk add --allow-untrusted ./yamabiko-313.91-r8-x86_64.apk ./luci-app-yamabiko-313.91-r8.apk
-# aarch64 路由器改用 yamabiko-313.91-r8-aarch64_generic.apk
+apk add --allow-untrusted ./yamabiko-313.91-r7-x86_64.apk ./luci-app-yamabiko-313.91-r7.apk
+# aarch64 路由器改用 yamabiko-313.91-r7-aarch64_generic.apk
 ```
 
 依赖（kmod-tun、ip-full、iptables-nft、iptables-mod-conntrack-extra、curl、ca-bundle）会由
@@ -106,27 +106,6 @@ uci set yamabiko.main.current='东京 VPS'
 uci commit yamabiko
 /etc/init.d/yamabiko restart
 ```
-
-### 按 Windows 面板设计的功能（r8）
-
-- **无缝切换 + 自动故障转移**：服务器列表全部写成核心的 `nodes`，
-  当前服务器是 `active`。状态区「切换到…」走核心 control 接口
-  （和 Windows 面板同一套）：新服务器先连上才切，已有连接在旧
-  服务器上结束，不重启、不断网。当前服务器不应答时核心会自动
-  切到列表里下一台。
-- **导入链接**：粘贴服务端 `-link` 生成的 `tsubasa://…` 链接
-  直接加入服务器列表。
-- **面板状态**：隧道延迟/丢包、实际出口、实时速率；「当前连接」
-  「域名分流记录」对应面板 Connections / Names 页；「测试服务器
-  延迟」逐台 ICMP 测试；「检查核心更新」查上游最新版。
-- **分流规则**：和面板同一套 `route.rules`
-  （suffix/domain/keyword/list/geosite/cidr/country/port/tcp/udp/device
-  → direct/proxy/block），另有额外直连网段、隧道/国内 DNS
-  （国内支持 DoH）、IPv6 拦截/直连/走隧道、UDP 流模式、HTTP/3
-  放行、上行限速、更多直连国家。
-- Windows 专属的托盘、按程序分流（app/tree）、系统代理、Machines
-  组网、SOCKS 设备密钥在路由器上不做：路由器没有桌面程序，
-  局域网设备已由网关模式覆盖。
 
 日志里出现 `the exit takes streams` 说明流模式生效；
 出现 `PACKET MODE, NOT STREAMS` 说明服务端没开 `-streams`。
