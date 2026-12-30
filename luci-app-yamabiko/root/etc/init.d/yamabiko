@@ -23,11 +23,17 @@ start_service() {
 	first_srv=""
 	chosen=""
 	find_server() {
-		local addr
+		local addr sname
 		config_get addr "$1" address ''
 		[ -n "$addr" ] || return 0
 		[ -n "$first_srv" ] || first_srv="$1"
-		[ "$1" = "$current" ] && chosen="$1"
+		# current stores the server NAME (section ids/@server[N]
+		# indexes are unstable across LuCI saves). First match wins
+		# if names are duplicated.
+		config_get sname "$1" name ''
+		if [ -z "$chosen" ] && [ -n "$sname" ] && [ "$sname" = "$current" ]; then
+			chosen="$1"
+		fi
 		return 0
 	}
 	config_foreach find_server server

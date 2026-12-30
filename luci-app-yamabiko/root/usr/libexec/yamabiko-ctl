@@ -62,16 +62,25 @@ cmd_status() {
 	echo "running=$([ -n "$pid" ] && echo 1 || echo 0)"
 	echo "pid=${pid:-}"
 	echo "version=$(yamabiko_version)"
+	# current stores the server NAME; first match wins, and an
+	# invalid current falls back to the first list entry (as init).
 	cur="$(uci -q get yamabiko.main.current 2>/dev/null)"
-	saddr=""
-	[ -n "$cur" ] && saddr="$(uci -q get "yamabiko.$cur.address" 2>/dev/null)"
+	saddr=""; sname=""; first_addr=""; first_name=""
+	for sec in $(uci -q show yamabiko 2>/dev/null | sed -n 's/^yamabiko\.\([^.=]*\)=server$/\1/p'); do
+		addr="$(uci -q get "yamabiko.$sec.address" 2>/dev/null)"
+		[ -n "$addr" ] || continue
+		name="$(uci -q get "yamabiko.$sec.name" 2>/dev/null)"
+		if [ -z "$first_addr" ]; then
+			first_addr="$addr"; first_name="$name"
+		fi
+		if [ -z "$saddr" ] && [ -n "$name" ] && [ "$name" = "$cur" ]; then
+			saddr="$addr"; sname="$name"
+		fi
+	done
 	if [ -z "$saddr" ]; then
-		# Current missing/invalid: init uses the first list entry.
-		cur="$(uci -q show yamabiko 2>/dev/null | sed -n 's/^yamabiko\.\([^.=]*\)=server$/\1/p' | head -n 1)"
-		[ -n "$cur" ] && saddr="$(uci -q get "yamabiko.$cur.address" 2>/dev/null)"
+		saddr="$first_addr"; sname="$first_name"
 	fi
 	if [ -n "$saddr" ]; then
-		sname="$(uci -q get "yamabiko.$cur.name" 2>/dev/null)"
 		# Name for the UI; address only in masked form.
 		echo "server=${sname:-未命名服务器}"
 		echo "server_addr=$(mask_address "$saddr")"

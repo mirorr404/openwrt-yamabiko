@@ -85,6 +85,8 @@ LuCI **服务 → Yamabiko**：先在页面下方「服务器列表」添加服�
 
 **多服务器**：列表可添加多台，在「当前服务器」下拉里切换，
 保存并应用后重启生效；删掉当前服务器会自动改用列表第一台。
+「当前服务器」按服务器**名称**保存，所以名称不能重复；
+改名后请在下拉里重新选择一次。
 为避免截图或旁人看到时泄露，「当前服务器」和状态区只显示
 服务器名称；列表中的地址只显示掩码（如 `1.2.*.*:****`、
 `vps.***:****`），密码只显示 `••••`。点「编辑」进入编辑表单
@@ -100,7 +102,7 @@ uci add yamabiko server
 uci set yamabiko.@server[-1].name='东京 VPS'
 uci set yamabiko.@server[-1].address='vps2.example.com:15300'
 uci set yamabiko.@server[-1].password='该服务器的密码'
-uci set yamabiko.main.current="$(uci show yamabiko | sed -n 's/^yamabiko\.\(cfg[0-9a-f]*\)=server$/\1/p' | tail -1)"
+uci set yamabiko.main.current='东京 VPS'
 uci commit yamabiko
 /etc/init.d/yamabiko restart
 ```

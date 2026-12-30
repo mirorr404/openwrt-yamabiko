@@ -131,10 +131,15 @@ return view.extend({
 		o = s.option(form.ListValue, 'current', _('当前服务器'));
 		if (servers.length) {
 			servers.forEach(function(sec) {
-				/* Name only: never expose address/port in the selector. */
-				o.value(sec['.name'], sec.name || _('未命名服务器'));
+				/* Store the server NAME, not the section id: anonymous
+				 * @server[N] indexes / cfg ids are not stable across
+				 * GridSection saves, so an id-based current silently
+				 * fell back to the first server. Name only also keeps
+				 * address/port out of the selector. */
+				if (sec.name)
+					o.value(sec.name, sec.name);
 			});
-			o.default = servers[0]['.name'];
+			o.default = servers[0].name || '';
 			o.description = _('从下方「服务器列表」里选当前用的，保存并应用后重启生效。');
 		} else {
 			o.value('', _('（暂无服务器）'));
@@ -195,6 +200,13 @@ return view.extend({
 		o = s.option(form.Value, 'name', _('名称'));
 		o.placeholder = _('如：东京 VPS');
 		o.rmempty = false;
+		o.description = _('名称不能重复：「当前服务器」按名称选择。改名后请在上方重新选择当前服务器。');
+		o.validate = function(section_id, value) {
+			var dup = uci.sections('yamabiko', 'server').some(function(sec) {
+				return sec['.name'] !== section_id && sec.name === value;
+			});
+			return dup ? _('已有同名服务器，名称不能重复') : true;
+		};
 
 		o = s.option(form.Value, 'address', _('地址'));
 		o.placeholder = 'vps.example.com:15300';
