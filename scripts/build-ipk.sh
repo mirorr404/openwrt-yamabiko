@@ -7,7 +7,7 @@ set -eu
 cd "$(dirname "$0")/.."
 OUT="${1:-dist}"
 VERSION="313.90"
-PKGREL="5"
+PKGREL="6"
 mkdir -p "$OUT"
 
 make_ipk() {

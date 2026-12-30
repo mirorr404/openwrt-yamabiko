@@ -15,6 +15,15 @@ function notify(text) {
 	ui.addNotification(null, E('p', text), 'info');
 }
 
+function closeButton() {
+	return E('div', { 'class': 'right' }, [
+		E('button', {
+			'class': 'btn cbi-button',
+			'click': ui.hideModal
+		}, _('关闭'))
+	]);
+}
+
 /* Mask a server address for table/status display only. This is used
  * exclusively by textvalue(); cfgvalue() and the modal edit form keep
  * using the real UCI value, so saving never writes the mask back. */
@@ -106,19 +115,36 @@ return view.extend({
 		o.onclick = function() {
 			notify(_('正在下载 yamabiko，可能需要一会儿……'));
 			return ctl(['update']).then(function(out) {
-				ui.showModal(_('更新 yamabiko'), [ E('pre', out || _('完成')) ]);
+				ui.showModal(_('更新 yamabiko'), [
+					E('pre', out || _('完成')),
+					closeButton()
+				]);
 			});
 		};
 
 		o = s.option(form.Button, '_log', _('查看日志'));
 		o.inputtitle = _('日志');
 		o.onclick = function() {
-			return ctl(['log']).then(function(out) {
-				ui.showModal(_('Yamabiko 日志'), [
-					E('pre', { 'style': 'max-height:60vh;overflow:auto;white-space:pre-wrap' },
-						out || _('暂无日志'))
-				]);
-			});
+			var showLog = function() {
+				return ctl(['log']).then(function(out) {
+					ui.showModal(_('Yamabiko 日志'), [
+						E('pre', { 'style': 'max-height:60vh;overflow:auto;white-space:pre-wrap' },
+							out || _('暂无日志')),
+						E('div', { 'class': 'right' }, [
+							E('button', {
+								'class': 'btn cbi-button',
+								'click': showLog
+							}, _('刷新')),
+							' ',
+							E('button', {
+								'class': 'btn cbi-button',
+								'click': ui.hideModal
+							}, _('关闭'))
+						])
+					]);
+				});
+			};
+			return showLog();
 		};
 
 		s = m.section(form.NamedSection, 'main', 'yamabiko', _('设置'));
