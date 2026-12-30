@@ -9,8 +9,8 @@ sums="$(mktemp)"
 trap 'rm -f "$sums"' EXIT
 curl -L --fail -o "$sums" \
   "https://github.com/AFK-in-RL/yamabiko/releases/download/v${version}/SHA256SUMS-${version}"
-amd64_hash="$(awk '$2 ~ /linux-amd64/ {print $1}' "$sums")"
-arm64_hash="$(awk '$2 ~ /linux-arm64/ {print $1}' "$sums")"
+amd64_hash="$(awk -v n="yamabiko-${version}-linux-amd64.tar.gz" '$2 == n || $2 == "*"n {print $1}' "$sums")"
+arm64_hash="$(awk -v n="yamabiko-${version}-linux-arm64.tar.gz" '$2 == n || $2 == "*"n {print $1}' "$sums")"
 [ -n "$amd64_hash" ] && [ -n "$arm64_hash" ] || { echo "hashes not found" >&2; exit 1; }
 
 old="$(sed -n 's/^VERSION="\(.*\)"/\1/p' scripts/build-ipk.sh)"

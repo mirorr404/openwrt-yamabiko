@@ -7,6 +7,13 @@ USE_PROCD=1
 START=99
 STOP=10
 
+# Escape a value for a TOML basic string. UCI values are user input;
+# without this a quote/backslash/newline in an address or look-name
+# could break out of the string and inject arbitrary TOML keys.
+toml_escape() {
+	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\000-\037'
+}
+
 start_service() {
 	local enabled server password current first_srv chosen domestic tun_name tun_addr paths
 	local transport fec obfs look look_name lan_gateway yamabiko_path verbose
@@ -58,6 +65,17 @@ start_service() {
 	config_get yamabiko_path main yamabiko_path '/usr/bin/yamabiko'
 	config_get_bool verbose main verbose 0
 
+	# Whitelist/normalize values that land in the generated TOML.
+	case "$paths" in ''|*[!0-9]*) paths=4 ;; esac
+	[ "$paths" -ge 1 ] 2>/dev/null && [ "$paths" -le 64 ] || paths=4
+	case "$transport" in udp|auto|faketcp) ;; *) transport=udp ;; esac
+	case "$domestic" in cn|none) ;; *) domestic=cn ;; esac
+	case "$look" in ''|quic) ;; *) look='' ;; esac
+	case "$tun_addr" in
+		*[!0-9./]*|'') logger -t yamabiko "invalid tun_addr, using 10.9.0.2/24"; tun_addr='10.9.0.2/24' ;;
+	esac
+	case "$tun_name" in *[!A-Za-z0-9_.-]*|'') tun_name='yama0' ;; esac
+
 	if [ ! -x "$yamabiko_path" ]; then
 		logger -t yamabiko "yamabiko not found at $yamabiko_path; install the yamabiko package or run: yamabiko-ctl update"
 		return 1
@@ -77,14 +95,15 @@ start_service() {
 	[ "$lan_gateway" = "1" ] && ygateway="true"
 	[ "$verbose" = "1" ] && yverbose="true"
 	mkdir -p "$cfg_dir"
+	umask 077
 	{
-		echo "exits = [\"main=$server\"]"
-		echo "tun-addr = \"$tun_addr\""
-		echo "tun = \"$tun_name\""
+		echo "exits = [\"main=$(toml_escape "$server")\"]"
+		echo "tun-addr = \"$(toml_escape "$tun_addr")\""
+		echo "tun = \"$(toml_escape "$tun_name")\""
 		echo "paths = $paths"
-		echo "transport = \"$ytransport\""
-		[ -n "$look" ] && echo "look = \"$look\""
-		[ -n "$look_name" ] && echo "look-name = \"$look_name\""
+		echo "transport = \"$(toml_escape "$ytransport")\""
+		[ -n "$look" ] && echo "look = \"$(toml_escape "$look")\""
+		[ -n "$look_name" ] && echo "look-name = \"$(toml_escape "$look_name")\""
 		echo "dns = [\"1.1.1.1\", \"8.8.8.8\"]"
 		echo "verbose = $yverbose"
 		echo "control = \"unix:$cfg_dir/yamabiko.sock\""
@@ -96,8 +115,8 @@ start_service() {
 		echo "enabled = $yobfs"
 		echo ""
 		echo "[route]"
-		echo "domestic = \"$domestic\""
-		echo "direct = [\"192.168.0.0/16\", \"172.16.0.0/12\"]"
+		echo "domestic = \"$(toml_escape "$domestic")\""
+		echo "direct = [\"10.0.0.0/8\", \"172.16.0.0/12\", \"192.168.0.0/16\"]"
 		echo ""
 		echo "[names]"
 		echo "enabled = true"
@@ -112,7 +131,7 @@ start_service() {
 	} > "$cfg"
 	chmod 600 "$cfg"
 	if ! TSUBASA_PASSWORD="$password" "$yamabiko_path" -check -config "$cfg" >/tmp/yamabiko-check.log 2>&1; then
-		logger -t yamabiko "config check failed: $(cat /tmp/yamabiko-check.log)"
+		logger -t yamabiko "config check failed: $(cat /tmp/yamabiko-check.log 2>/dev/null)"; rm -f /tmp/yamabiko-check.log
 		return 1
 	fi
 

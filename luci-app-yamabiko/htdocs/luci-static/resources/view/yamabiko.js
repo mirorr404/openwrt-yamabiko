@@ -4,11 +4,35 @@
 'require fs';
 'require ui';
 'require uci';
+'require poll';
 
 function ctl(args) {
 	return fs.exec('/usr/libexec/yamabiko-ctl', args).then(function(res) {
 		return (res.stdout || '') + (res.stderr || '');
 	});
+}
+
+function esc(s) {
+	return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
+		return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+	});
+}
+
+function humanBytes(n) {
+	n = parseInt(n, 10);
+	if (isNaN(n)) return '-';
+	var u = ['B', 'KiB', 'MiB', 'GiB', 'TiB'], i = 0;
+	while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+	return (i ? n.toFixed(1) : n) + ' ' + u[i];
+}
+
+function humanUptime(s) {
+	s = parseInt(s, 10);
+	if (isNaN(s) || s < 0) return '';
+	if (s < 60) return s + ' 秒';
+	if (s < 3600) return Math.floor(s / 60) + ' 分钟';
+	if (s < 86400) return Math.floor(s / 3600) + ' 小时 ' + Math.floor(s % 3600 / 60) + ' 分';
+	return Math.floor(s / 86400) + ' 天 ' + Math.floor(s % 86400 / 3600) + ' 小时';
 }
 
 function notify(text) {
@@ -88,16 +112,24 @@ return view.extend({
 		s.anonymous = true;
 
 		o = s.option(form.DummyValue, '_status', _('运行状态'));
+		var statusOption = o;
 		o.rawhtml = true;
 		o.cfgvalue = function() {
 			var running = st.running === '1';
 			var html = running
-				? '<span style="color:green"><strong>运行中</strong></span> (PID ' + (st.pid || '?') + ')'
-				: '<span style="color:red"><strong>未运行</strong></span>';
-			html += '<br/>版本：' + (st.version || 'not installed');
-			if (st.server) html += '<br/>当前服务器：' + st.server;
-			html += '<br/>TUN：' + (st.tun || 'yama0') + (st.tun_up === '1' ? ' 已启动 ' + (st.addr || '') : ' 未启动');
-			if (st.rx_bytes) html += '<br/>流量：↓ ' + st.rx_bytes + ' B / ↑ ' + st.tx_bytes + ' B';
+				? '<span style="color:green"><strong>运行中</strong></span>' +
+				  (st.pid ? ' (PID ' + esc(st.pid) + ')' : '') +
+				  (st.uptime_s ? '，已运行 ' + humanUptime(st.uptime_s) : '')
+				: '<span style="color:red"><strong>未运行</strong></span>' +
+				  (st.enabled === '1' ? '（已启用但没跑起来，看日志）' : '（未启用）');
+			html += '<br/>版本：' + esc(st.version || 'not installed');
+			if (st.server) html += '<br/>当前服务器：' + esc(st.server);
+			if (running && st.mode)
+				html += '<br/>模式：' + (st.mode === 'streams' ? 'TCP 流模式' : '逐包模式（服务端未开 -streams）');
+			html += '<br/>TUN：' + esc(st.tun || 'yama0') + (st.tun_up === '1' ? ' 已启动 ' + esc(st.addr || '') : ' 未启动');
+			if (st.rx_bytes) html += '<br/>流量：↓ ' + humanBytes(st.rx_bytes) + ' / ↑ ' + humanBytes(st.tx_bytes);
+			if (st.conntrack === '0')
+				html += '<br/><span style="color:orange"><strong>缺 conntrack 模块</strong>，局域网转发规则加不上。SSH 执行：<code>opkg update &amp;&amp; opkg install iptables-mod-conntrack-extra</code>（25.12 用 apk add），装完重启服务。</span>';
 			return html;
 		};
 
@@ -105,7 +137,7 @@ return view.extend({
 		o.inputtitle = _('重启');
 		o.onclick = function() {
 			return ctl(['restart']).then(function() {
-				notify(_('Yamabiko 已重启，稍等几秒刷新状态。'));
+				notify(_('Yamabiko 已重启，状态会自动刷新。'));
 			});
 		};
 
@@ -181,10 +213,14 @@ return view.extend({
 
 		o = s.option(form.Value, 'tun_addr', _('隧道地址'));
 		o.default = '10.9.0.2/24';
+		o.validate = function(section_id, value) {
+			return /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(value || '')
+				? true : _('格式应为 IPv4/前缀，如 10.9.0.2/24');
+		};
 		o.description = _('每台客户端用不同地址，服务端常用 10.9.0.1/24。');
 
 		o = s.option(form.Value, 'paths', _('并行路由数'));
-		o.datatype = 'uinteger';
+		o.datatype = 'range(1,64)';
 		o.default = '4';
 		o.description = _('同时开几条 socket 路由，丢包线路上 4~8 较合适。');
 
@@ -228,8 +264,11 @@ return view.extend({
 		o.rmempty = false;
 		o.description = _('名称不能重复：「当前服务器」按名称选择。改名后请在上方重新选择当前服务器。');
 		o.validate = function(section_id, value) {
+			value = (value || '').trim();
+			if (!value) return _('名称不能为空');
+			if (/[=\n\r]/.test(value)) return _('名称不能包含 = 或换行');
 			var dup = uci.sections('yamabiko', 'server').some(function(sec) {
-				return sec['.name'] !== section_id && sec.name === value;
+				return sec['.name'] !== section_id && (sec.name || '').trim() === value;
 			});
 			return dup ? _('已有同名服务器，名称不能重复') : true;
 		};
@@ -237,6 +276,14 @@ return view.extend({
 		o = s.option(form.Value, 'address', _('地址'));
 		o.placeholder = 'vps.example.com:15300';
 		o.rmempty = false;
+		o.validate = function(section_id, value) {
+			value = (value || '').trim();
+			if (/\s/.test(value)) return _('地址不能包含空格');
+			var m = value.match(/^(\[[0-9a-fA-F:]+\]|[^:\/]+):([0-9]{1,5})$/);
+			if (!m) return _('格式应为 域名或IP:端口，如 vps.example.com:15300');
+			var port = parseInt(m[2], 10);
+			return (port >= 1 && port <= 65535) ? true : _('端口应在 1-65535 之间');
+		};
 		/* Table preview only; modal edit/save use cfgvalue/formvalue. */
 		o.textvalue = function(section_id) {
 			return maskAddress(this.cfgvalue(section_id));
@@ -249,6 +296,23 @@ return view.extend({
 			return this.cfgvalue(section_id) ? '••••' : '';
 		};
 		o.description = _('必填，每台服务器填自己的密码，两端必须一致。建议用长随机字符串，不要和其它服务共用。');
+
+		/* Keep status fresh without manual page reload (false 未运行
+		 * after switching servers was a stale snapshot). */
+		poll.add(function() {
+			return ctl(['status']).then(function(out) {
+				var nst = {};
+				(out || '').split('\n').forEach(function(line) {
+					var i = line.indexOf('=');
+					if (i > 0) nst[line.substring(0, i)] = line.substring(i + 1);
+				});
+				if (JSON.stringify(nst) !== JSON.stringify(st)) {
+					st = nst;
+					var el = document.querySelector('[data-name="_status"] .cbi-value-field, [id$="-_status"] .cbi-value-field');
+					if (el) el.innerHTML = statusOption.cfgvalue();
+				}
+			}).catch(function() {});
+		}, 5);
 
 		return m.render();
 	}

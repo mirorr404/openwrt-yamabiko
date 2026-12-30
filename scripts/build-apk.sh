@@ -8,14 +8,14 @@ set -eu
 cd "$(dirname "$0")/.."
 OUT="${1:-dist}"
 VERSION="313.90"
-PKGREL="6"
+PKGREL="7"
 APK="${APK_BIN:-apk}"
 mkdir -p "$OUT"
 OUT_ABS="$(cd "$OUT" && pwd)"
 
 make_apk() {
 	# $1 package  $2 arch  $3 data-dir  $4 depends  $5 description  $6 postinst(optional)
-	pkg="$1"; arch="$2"; data="$3"; depends="$4"; desc="$5"; postinst="${6:-}"
+	pkg="$1"; arch="$2"; data="$3"; depends="$4"; desc="$5"; postinst="${6:-}"; predeinstall="${8:-}"
 	outname="${7:-${pkg}-${VERSION}-r${PKGREL}.apk}"
 	out="$OUT_ABS/$outname"
 	set -- "$APK" mkpkg \
@@ -31,6 +31,9 @@ make_apk() {
 		--output "$out"
 	if [ -n "$postinst" ]; then
 		set -- "$@" --script "post-install:$postinst"
+	fi
+	if [ -n "$predeinstall" ]; then
+		set -- "$@" --script "pre-deinstall:$predeinstall"
 	fi
 	"$@"
 	echo "built $OUT/$outname"
@@ -53,16 +56,24 @@ cat > "$stage/post-install" <<'EOF'
 [ -n "$IPKG_INSTROOT" ] || {
 	chmod 600 /etc/config/yamabiko 2>/dev/null
 	/usr/libexec/yamabiko-migrate 2>/dev/null
+	/etc/init.d/yamabiko enable 2>/dev/null
+	[ "$(uci -q get yamabiko.main.enabled)" = "1" ] && /etc/init.d/yamabiko restart 2>/dev/null
 	rm -f /tmp/luci-indexcache
 	rm -rf /tmp/luci-modulecache/*
 	/etc/init.d/rpcd reload 2>/dev/null
 }
 exit 0
 EOF
+cat > "$stage/pre-deinstall" <<'EOF'
+#!/bin/sh
+/etc/init.d/yamabiko stop 2>/dev/null
+/etc/init.d/yamabiko disable 2>/dev/null
+exit 0
+EOF
 make_apk luci-app-yamabiko noarch "$stage/data" \
-	"libc luci-base kmod-tun ip-full curl ca-bundle" \
+	"libc luci-base kmod-tun ip-full iptables-nft iptables-mod-conntrack-extra curl ca-bundle" \
 	"LuCI support for Yamabiko, the tsubasa VPN client" \
-	"$stage/post-install"
+	"$stage/post-install" "luci-app-yamabiko-${VERSION}-r${PKGREL}.apk" "$stage/pre-deinstall"
 rm -rf "$stage"
 
 # --- yamabiko client (per arch): TCP stream mode + LAN gateway ---
@@ -82,7 +93,7 @@ build_yamabiko() {
 		fi
 	done
 	make_apk yamabiko "$arch" "$stage/data" \
-		"libc kmod-tun ip-full iptables-nft curl ca-bundle" \
+		"libc kmod-tun ip-full iptables-nft iptables-mod-conntrack-extra curl ca-bundle" \
 		"Yamabiko VPN client for tsubasa: TCP stream mode, split routing, LAN gateway" \
 		"" "yamabiko-${VERSION}-r${PKGREL}-${arch}.apk"
 	rm -rf "$stage"

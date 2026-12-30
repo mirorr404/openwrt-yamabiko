@@ -53,17 +53,17 @@ linux-amd64 / linux-arm64 预编译核心）。32 位 ARM、mips、riscv64
 ```sh
 # OpenWrt 24.10 及更早（ipk）
 opkg update
-opkg install yamabiko_313.90-5_x86_64.ipk luci-app-yamabiko_313.90-5_all.ipk
+opkg install yamabiko_313.90-7_x86_64.ipk luci-app-yamabiko_313.90-7_all.ipk
 # aarch64 路由器改用：
-# opkg install --force-architecture yamabiko_313.90-5_aarch64_generic.ipk luci-app-yamabiko_313.90-5_all.ipk
+# opkg install --force-architecture yamabiko_313.90-7_aarch64_generic.ipk luci-app-yamabiko_313.90-7_all.ipk
 
 # OpenWrt 25.12+（apk，未签名包必须加 --allow-untrusted，LuCI 上传装不了）
 apk update
-apk add --allow-untrusted ./yamabiko-313.90-r5-x86_64.apk ./luci-app-yamabiko-313.90-r5.apk
-# aarch64 路由器改用 yamabiko-313.90-r5-aarch64_generic.apk
+apk add --allow-untrusted ./yamabiko-313.90-r7-x86_64.apk ./luci-app-yamabiko-313.90-r7.apk
+# aarch64 路由器改用 yamabiko-313.90-r7-aarch64_generic.apk
 ```
 
-依赖（kmod-tun、ip-full、iptables-nft、curl、ca-bundle）会由
+依赖（kmod-tun、ip-full、iptables-nft、iptables-mod-conntrack-extra、curl、ca-bundle）会由
 包管理器自动装。
 
 ## 使用
@@ -125,10 +125,13 @@ yamabiko-ctl update    # 从 GitHub 下载/更新 yamabiko 核心（校验 SHA25
 
 ## 注意事项
 
-- **还没在真实路由器上测过。** 配置生成通过了 yamabiko 官方
-  `-check` 校验，打包结构和元数据都验证过，但 TUN/网关/分流的
-  实际效果需要真机确认。装不上或连不上，把路由器型号、架构
-  （`uname -m`）、OpenWrt 版本和报错发 issue。
+- 已在 OpenWrt 24.10 x86_64 旁路由上真机使用（多服务器切换、
+  流模式连接、局域网网关）。其他型号/架构未经真机验证；
+  装不上或连不上，把路由器型号、架构（`uname -m`）、
+  OpenWrt 版本和报错发 issue。
+- 旁路由用法：旁路由关 DHCP、网关指主路由，设备网关/DNS 指
+  旁路由；主路由 IPv6 RA 可能让设备绕过隧道，建议关掉或由
+  旁路由接管。
 - yamabiko 二进制约 17 MB，小闪存路由器可能装不下。
 - FEC 会多用带宽，线路越差用得越多，这是抗丢包的代价。
 - IPv6 默认被 yamabiko 拦在隧道口（防直连泄漏），局域网设备

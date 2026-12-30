@@ -7,7 +7,7 @@ set -eu
 cd "$(dirname "$0")/.."
 OUT="${1:-dist}"
 VERSION="313.90"
-PKGREL="6"
+PKGREL="7"
 mkdir -p "$OUT"
 
 make_ipk() {
@@ -29,10 +29,12 @@ EOF
 	if [ -f "$data/../conffiles" ]; then
 		cp "$data/../conffiles" "$work/control/conffiles"
 	fi
-	if [ -f "$data/../postinst" ]; then
-		cp "$data/../postinst" "$work/control/postinst"
-		chmod 755 "$work/control/postinst"
-	fi
+	for s in postinst prerm postrm; do
+		if [ -f "$data/../$s" ]; then
+			cp "$data/../$s" "$work/control/$s"
+			chmod 755 "$work/control/$s"
+		fi
+	done
 	echo "2.0" > "$work/debian-binary"
 	# Normalize permissions (build host umask must not leak into the ipk);
 	# the UCI config holds a password and stays 600.
@@ -65,14 +67,24 @@ cat > "$stage/postinst" <<'EOF'
 [ -n "$IPKG_INSTROOT" ] || {
 	chmod 600 /etc/config/yamabiko 2>/dev/null
 	/usr/libexec/yamabiko-migrate 2>/dev/null
+	/etc/init.d/yamabiko enable 2>/dev/null
+	[ "$(uci -q get yamabiko.main.enabled)" = "1" ] && /etc/init.d/yamabiko restart 2>/dev/null
 	rm -f /tmp/luci-indexcache
 	rm -rf /tmp/luci-modulecache/*
 	/etc/init.d/rpcd reload 2>/dev/null
 }
 exit 0
 EOF
+cat > "$stage/prerm" <<'EOF'
+#!/bin/sh
+[ -n "$IPKG_INSTROOT" ] || {
+	/etc/init.d/yamabiko stop 2>/dev/null
+	/etc/init.d/yamabiko disable 2>/dev/null
+}
+exit 0
+EOF
 make_ipk luci-app-yamabiko all "$stage/data" \
-	"libc, luci-base, kmod-tun, ip-full, curl, ca-bundle" \
+	"libc, luci-base, kmod-tun, ip-full, iptables-nft, iptables-mod-conntrack-extra, curl, ca-bundle" \
 	"LuCI support for Yamabiko, the tsubasa VPN client"
 rm -rf "$stage"
 
@@ -93,7 +105,7 @@ build_yamabiko() {
 		fi
 	done
 	make_ipk yamabiko "$arch" "$stage/data" \
-		"libc, kmod-tun, ip-full, iptables-nft, curl, ca-bundle" \
+		"libc, kmod-tun, ip-full, iptables-nft, iptables-mod-conntrack-extra, curl, ca-bundle" \
 		"Yamabiko VPN client for tsubasa: TCP stream mode, split routing, LAN gateway"
 	rm -rf "$stage"
 }

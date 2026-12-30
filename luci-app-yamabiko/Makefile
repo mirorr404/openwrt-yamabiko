@@ -2,9 +2,9 @@
 include $(TOPDIR)/rules.mk
 
 LUCI_TITLE:=LuCI support for Yamabiko (UDP tunnel for bad network paths)
-LUCI_DEPENDS:=+kmod-tun +ip-full +curl +ca-bundle
+LUCI_DEPENDS:=+kmod-tun +ip-full +iptables-nft +iptables-mod-conntrack-extra +curl +ca-bundle
 LUCI_PKGARCH:=all
-PKG_RELEASE:=6
+PKG_RELEASE:=7
 
 include $(TOPDIR)/feeds/luci/luci.mk
 

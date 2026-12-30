@@ -57,10 +57,34 @@ mask_address() {
 
 cmd_status() {
 	pid="$(pidof yamabiko 2>/dev/null | awk '{print $1}')"
+	# pidof can miss it (renamed binary path); fall back to /proc scan.
+	if [ -z "$pid" ]; then
+		for p in /proc/[0-9]*; do
+			[ "$(cat "$p/comm" 2>/dev/null)" = "yamabiko" ] && { pid="${p#/proc/}"; break; }
+		done
+	fi
 	tun="$(uci -q get yamabiko.main.tun_name 2>/dev/null)"
 	[ -n "$tun" ] || tun="yama0"
-	echo "running=$([ -n "$pid" ] && echo 1 || echo 0)"
+	tun_up=0; ip link show "$tun" >/dev/null 2>&1 && tun_up=1
+	# TUN up with an address means the core is alive even if pid
+	# detection raced a restart; avoid false 未运行.
+	running=0; [ -n "$pid" ] && running=1
+	[ "$tun_up" = "1" ] && ip -o addr show dev "$tun" 2>/dev/null | grep -q ' inet ' && running=1
+	echo "running=$running"
 	echo "pid=${pid:-}"
+	echo "enabled=$(uci -q get yamabiko.main.enabled 2>/dev/null || echo 0)"
+	if [ -n "$pid" ] && [ -r "/proc/$pid/stat" ]; then
+		start_ticks="$(awk '{print $22}' "/proc/$pid/stat" 2>/dev/null)"
+		up_ticks="$(awk '{print int($1*100)}' /proc/uptime 2>/dev/null)"
+		[ -n "$start_ticks" ] && [ -n "$up_ticks" ] && \
+			echo "uptime_s=$(( (up_ticks - start_ticks) / 100 ))"
+	fi
+	# LAN gateway needs the conntrack match; warn instead of log spam.
+	if iptables -w -m conntrack --ctstate ESTABLISHED -j ACCEPT -L FORWARD >/dev/null 2>&1; then
+		echo "conntrack=1"
+	else
+		echo "conntrack=0"
+	fi
 	echo "version=$(yamabiko_version)"
 	# current stores the server NAME; first match wins, and an
 	# invalid current falls back to the first list entry (as init).
@@ -86,12 +110,17 @@ cmd_status() {
 		echo "server_addr=$(mask_address "$saddr")"
 	fi
 	echo "tun=$tun"
-	if ip link show "$tun" >/dev/null 2>&1; then
+	if [ "$tun_up" = "1" ]; then
 		echo "tun_up=1"
 		ip -o addr show dev "$tun" 2>/dev/null | awk '{print "addr="$4}'
 		awk -v t="$tun:" '$1 == t {print "rx_bytes="$2; print "tx_bytes="$10}' /proc/net/dev
 	else
 		echo "tun_up=0"
+	fi
+	if logread 2>/dev/null | grep -i yamabiko | tail -n 50 | grep -q 'the exit takes streams'; then
+		echo "mode=streams"
+	elif logread 2>/dev/null | grep -i yamabiko | tail -n 50 | grep -q 'PACKET MODE'; then
+		echo "mode=packet"
 	fi
 }
 
@@ -101,6 +130,9 @@ cmd_log() {
 
 cmd_update() {
 	version="${1:-$DEFAULT_VERSION}"
+	case "$version" in *[!0-9.]*|'')
+		echo "版本号不合法：$version"; return 1 ;;
+	esac
 	case "$(uname -m)" in
 		x86_64|amd64) arch="amd64" ;;
 		aarch64|arm64) arch="arm64" ;;
@@ -115,11 +147,11 @@ cmd_update() {
 	trap 'rm -rf "$tmp"' EXIT INT TERM
 
 	echo "下载 $name.tar.gz ..."
-	curl -L --fail --connect-timeout 15 -o "$tmp/$name.tar.gz" "$base/$name.tar.gz" || {
+	curl -L --fail --connect-timeout 15 --max-time 300 -o "$tmp/$name.tar.gz" "$base/$name.tar.gz" || {
 		echo "下载失败：$base/$name.tar.gz（检查路由器能否访问 GitHub，或手动上传到 $YAMABIKO）"
 		return 1
 	}
-	curl -L --fail --connect-timeout 15 -o "$tmp/SHA256SUMS" "$base/SHA256SUMS-${version}" || {
+	curl -L --fail --connect-timeout 15 --max-time 300 -o "$tmp/SHA256SUMS" "$base/SHA256SUMS-${version}" || {
 		echo "下载校验文件失败，已中止安装。"
 		return 1
 	}
