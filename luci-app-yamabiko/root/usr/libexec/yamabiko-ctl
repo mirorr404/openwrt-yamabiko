@@ -21,14 +21,16 @@ cmd_status() {
 	echo "pid=${pid:-}"
 	echo "version=$(yamabiko_version)"
 	cur="$(uci -q get yamabiko.main.current 2>/dev/null)"
-	if [ -n "$cur" ]; then
-		sname="$(uci -q get "yamabiko.$cur.name" 2>/dev/null)"
-		saddr="$(uci -q get "yamabiko.$cur.address" 2>/dev/null)"
-		[ -n "$saddr" ] && echo "server=${sname:-$cur} ($saddr)"
+	saddr=""
+	[ -n "$cur" ] && saddr="$(uci -q get "yamabiko.$cur.address" 2>/dev/null)"
+	if [ -z "$saddr" ]; then
+		# Current missing/invalid: init uses the first list entry.
+		cur="$(uci -q show yamabiko 2>/dev/null | sed -n 's/^yamabiko\.\([^.=]*\)=server$/\1/p' | head -n 1)"
+		[ -n "$cur" ] && saddr="$(uci -q get "yamabiko.$cur.address" 2>/dev/null)"
 	fi
-	if [ -z "$cur" ] || [ -z "${saddr:-}" ]; then
-		saddr="$(uci -q get yamabiko.main.server 2>/dev/null)"
-		[ -n "$saddr" ] && echo "server=默认 ($saddr)"
+	if [ -n "$saddr" ]; then
+		sname="$(uci -q get "yamabiko.$cur.name" 2>/dev/null)"
+		echo "server=${sname:-$cur} ($saddr)"
 	fi
 	echo "tun=$tun"
 	if ip link show "$tun" >/dev/null 2>&1; then

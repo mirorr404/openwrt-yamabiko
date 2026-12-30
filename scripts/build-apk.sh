@@ -8,7 +8,7 @@ set -eu
 cd "$(dirname "$0")/.."
 OUT="${1:-dist}"
 VERSION="313.71"
-PKGREL="2"
+PKGREL="3"
 APK="${APK_BIN:-apk}"
 mkdir -p "$OUT"
 OUT_ABS="$(cd "$OUT" && pwd)"
@@ -45,12 +45,14 @@ cp luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko.js \
    "$stage/data/www/luci-static/resources/view/"
 chmod 755 "$stage/data/etc/init.d/yamabiko" \
                     "$stage/data/usr/libexec/yamabiko-ctl" \
+                    "$stage/data/usr/libexec/yamabiko-migrate" \
           "$stage/data/etc/uci-defaults/99_luci-app-yamabiko"
 chmod 600 "$stage/data/etc/config/yamabiko"
 cat > "$stage/post-install" <<'EOF'
 #!/bin/sh
 [ -n "$IPKG_INSTROOT" ] || {
 	chmod 600 /etc/config/yamabiko 2>/dev/null
+	/usr/libexec/yamabiko-migrate 2>/dev/null
 	rm -f /tmp/luci-indexcache
 	rm -rf /tmp/luci-modulecache/*
 	/etc/init.d/rpcd reload 2>/dev/null

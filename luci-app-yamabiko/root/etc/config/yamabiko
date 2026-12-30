@@ -1,7 +1,5 @@
 config yamabiko 'main'
 	option enabled '0'
-	option server ''
-	option password ''
 	option current ''
 	option domestic 'cn'
 	option tun_name 'yama0'

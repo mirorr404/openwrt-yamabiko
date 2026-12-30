@@ -8,28 +8,37 @@ START=99
 STOP=10
 
 start_service() {
-	local enabled server password current srv_addr srv_pass domestic tun_name tun_addr paths
+	local enabled server password current first_srv chosen domestic tun_name tun_addr paths
 	local transport fec obfs look look_name lan_gateway yamabiko_path verbose
 
 	config_load yamabiko
 	config_get_bool enabled main enabled 0
 	[ "$enabled" = "1" ] || return 0
 
-	config_get server main server ''
-	config_get password main password ''
-	# Multi-server list: main.current points at a 'server' section.
-	# No section (old single-server config) -> keep main server/password.
+	# Servers live only in the server list; migrate any legacy
+	# main.server/main.password into it first (idempotent).
+	/usr/libexec/yamabiko-migrate 2>/dev/null
+	config_load yamabiko
 	config_get current main current ''
-	if [ -n "$current" ]; then
-		config_get srv_addr "$current" address ''
-		config_get srv_pass "$current" password ''
-		if [ -n "$srv_addr" ]; then
-			server="$srv_addr"
-			[ -n "$srv_pass" ] && password="$srv_pass"
-		else
-			logger -t yamabiko "current server '$current' not found or has no address; falling back to default server"
-		fi
+	first_srv=""
+	chosen=""
+	find_server() {
+		local addr
+		config_get addr "$1" address ''
+		[ -n "$addr" ] || return 0
+		[ -n "$first_srv" ] || first_srv="$1"
+		[ "$1" = "$current" ] && chosen="$1"
+		return 0
+	}
+	config_foreach find_server server
+	# Current deleted/invalid: use the first server in the list.
+	[ -n "$chosen" ] || chosen="$first_srv"
+	if [ -z "$chosen" ]; then
+		logger -t yamabiko "no server in the list; add one in LuCI (Services > Yamabiko > 服务器列表)"
+		return 1
 	fi
+	config_get server "$chosen" address ''
+	config_get password "$chosen" password ''
 	config_get domestic main domestic cn
 	config_get tun_name main tun_name 'yama0'
 	config_get tun_addr main tun_addr '10.9.0.2/24'
@@ -47,8 +56,8 @@ start_service() {
 		logger -t yamabiko "yamabiko not found at $yamabiko_path; install the yamabiko package or run: yamabiko-ctl update"
 		return 1
 	fi
-	if [ -z "$password" ] || [ -z "$server" ]; then
-		logger -t yamabiko "server or password is empty; set them in LuCI (Services > Yamabiko)"
+	if [ -z "$password" ]; then
+		logger -t yamabiko "selected server has no password; fill it in LuCI (Services > Yamabiko > 服务器列表)"
 		return 1
 	fi
 

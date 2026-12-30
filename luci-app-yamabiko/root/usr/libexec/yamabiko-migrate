@@ -1,0 +1,54 @@
+#!/bin/sh
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Migrate legacy single-server config (main.server / main.password)
+# into the server list. Idempotent: safe to run on every install,
+# boot (uci-defaults) and service start. Once migrated the legacy
+# options are removed so there is exactly one place servers live.
+
+old_addr="$(uci -q get yamabiko.main.server 2>/dev/null)"
+old_pass="$(uci -q get yamabiko.main.password 2>/dev/null)"
+servers="$(uci -q show yamabiko 2>/dev/null | sed -n 's/^yamabiko\.\([^.=]*\)=server$/\1/p' | tr '\n' ' ')"
+changed=0
+
+if [ -z "$servers" ] && [ -n "$old_addr" ]; then
+	# Legacy single server, empty list: becomes the first entry.
+	sec="$(uci add yamabiko server)" || exit 0
+	uci set "yamabiko.$sec.name=默认"
+	uci set "yamabiko.$sec.address=$old_addr"
+	[ -n "$old_pass" ] && uci set "yamabiko.$sec.password=$old_pass"
+	uci set "yamabiko.main.current=$sec"
+	servers="$sec"
+	changed=1
+elif [ -n "$servers" ] && [ -n "$old_pass" ]; then
+	# r2 list entries could leave the password empty to inherit the
+	# default password; bake it in before the default goes away.
+	for sec in $servers; do
+		if [ -z "$(uci -q get "yamabiko.$sec.password" 2>/dev/null)" ]; then
+			uci set "yamabiko.$sec.password=$old_pass"
+			changed=1
+		fi
+	done
+fi
+
+# Legacy fields are migrated (or superseded by the list): remove them.
+if [ -n "$old_addr" ] || [ -n "$old_pass" ]; then
+	uci -q delete yamabiko.main.server
+	uci -q delete yamabiko.main.password
+	changed=1
+fi
+
+# Keep current pointing at an existing server when possible.
+if [ -n "$servers" ]; then
+	cur="$(uci -q get yamabiko.main.current 2>/dev/null)"
+	case " $servers " in
+		*" $cur "*) ;;
+		*)
+			set -- $servers
+			uci set "yamabiko.main.current=$1"
+			changed=1
+			;;
+	esac
+fi
+
+[ "$changed" = "1" ] && uci commit yamabiko
+exit 0
