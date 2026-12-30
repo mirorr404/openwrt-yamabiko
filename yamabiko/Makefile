@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=yamabiko
 PKG_VERSION:=314.03
-PKG_RELEASE:=9
+PKG_RELEASE:=13
 
 ifeq ($(ARCH),x86_64)
   YAMABIKO_ARCH:=amd64

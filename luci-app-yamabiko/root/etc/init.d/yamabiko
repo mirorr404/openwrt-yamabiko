@@ -14,13 +14,77 @@ toml_escape() {
 	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\000-\037'
 }
 
+# IPv6 leak block (ipv6_mode=block): reject LAN IPv6 forwarded by
+# this router anywhere except into the tunnel, so devices fall back
+# to IPv4 through yamabiko instead of leaking around it. Only the
+# forward path is touched: the router's own output stays open, the
+# yamabiko server itself may be reached over IPv6. Note this only
+# helps when LAN IPv6 actually transits this box; as a side router
+# whose main router is still the IPv6 gateway, devices bypass this
+# box entirely and the main router's RA/DHCPv6 must be turned off.
+ipv6_block_cleanup() {
+	if command -v nft >/dev/null 2>&1; then
+		nft delete table inet yamabiko_ipv6 2>/dev/null
+	fi
+	if command -v ip6tables >/dev/null 2>&1; then
+		while ip6tables -w -C FORWARD -j YAMABIKO6 2>/dev/null; do
+			ip6tables -w -D FORWARD -j YAMABIKO6 2>/dev/null || break
+		done
+		ip6tables -w -F YAMABIKO6 2>/dev/null
+		ip6tables -w -X YAMABIKO6 2>/dev/null
+	fi
+	return 0
+}
+
+ipv6_block_apply() {
+	# $1 = tun name; idempotent (cleanup first).
+	ipv6_block_cleanup
+	if command -v nft >/dev/null 2>&1; then
+		nft add table inet yamabiko_ipv6 2>/dev/null && \
+		nft add chain inet yamabiko_ipv6 forward \
+			'{ type filter hook forward priority -10; policy accept; }' 2>/dev/null && \
+		nft add rule inet yamabiko_ipv6 forward oifname "$1" accept 2>/dev/null && \
+		nft add rule inet yamabiko_ipv6 forward \
+			ip6 daddr '{ fe80::/10, fc00::/7, ff00::/8 }' accept 2>/dev/null && \
+		nft add rule inet yamabiko_ipv6 forward \
+			meta nfproto ipv6 reject with icmpx type admin-prohibited 2>/dev/null && {
+			logger -t yamabiko "IPv6 leak block on (nft): LAN IPv6 forwarding rejected except via $1"
+			return 0
+		}
+		nft delete table inet yamabiko_ipv6 2>/dev/null
+	fi
+	if command -v ip6tables >/dev/null 2>&1; then
+		ip6tables -w -N YAMABIKO6 2>/dev/null
+		ip6tables -w -F YAMABIKO6 2>/dev/null && \
+		ip6tables -w -A YAMABIKO6 -o "$1" -j RETURN 2>/dev/null && \
+		ip6tables -w -A YAMABIKO6 -d fe80::/10 -j RETURN 2>/dev/null && \
+		ip6tables -w -A YAMABIKO6 -d fc00::/7 -j RETURN 2>/dev/null && \
+		ip6tables -w -A YAMABIKO6 -d ff00::/8 -j RETURN 2>/dev/null && \
+		ip6tables -w -A YAMABIKO6 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null && \
+		ip6tables -w -I FORWARD 1 -j YAMABIKO6 2>/dev/null && {
+			logger -t yamabiko "IPv6 leak block on (ip6tables): LAN IPv6 forwarding rejected except via $1"
+			return 0
+		}
+		ipv6_block_cleanup
+	fi
+	logger -t yamabiko "IPv6 leak block failed: no working nft/ip6tables; LAN IPv6 may leak"
+	return 1
+}
+
+stop_service() {
+	ipv6_block_cleanup
+}
+
 start_service() {
 	local enabled server password current first_srv chosen domestic tun_name tun_addr paths
-	local transport fec obfs look look_name lan_gateway yamabiko_path verbose
+	local transport fec obfs look look_name lan_gateway yamabiko_path verbose ipv6_mode
 
 	config_load yamabiko
 	config_get_bool enabled main enabled 0
-	[ "$enabled" = "1" ] || return 0
+	if [ "$enabled" != "1" ]; then
+		ipv6_block_cleanup
+		return 0
+	fi
 
 	# Servers live only in the server list; migrate any legacy
 	# main.server/main.password into it first (idempotent).
@@ -64,6 +128,8 @@ start_service() {
 	config_get_bool lan_gateway main lan_gateway 1
 	config_get yamabiko_path main yamabiko_path '/usr/bin/yamabiko'
 	config_get_bool verbose main verbose 0
+	config_get ipv6_mode main ipv6_mode 'warn'
+	case "$ipv6_mode" in warn|block|off) ;; *) ipv6_mode='warn' ;; esac
 
 	# Whitelist/normalize values that land in the generated TOML.
 	case "$paths" in ''|*[!0-9]*) paths=4 ;; esac
@@ -75,6 +141,14 @@ start_service() {
 		*[!0-9./]*|'') logger -t yamabiko "invalid tun_addr, using 10.9.0.2/24"; tun_addr='10.9.0.2/24' ;;
 	esac
 	case "$tun_name" in *[!A-Za-z0-9_.-]*|'') tun_name='yama0' ;; esac
+
+	# Fail closed: apply the IPv6 block before the core starts, so a
+	# config error or dead core cannot leave LAN IPv6 leaking.
+	if [ "$ipv6_mode" = "block" ]; then
+		ipv6_block_apply "$tun_name"
+	else
+		ipv6_block_cleanup
+	fi
 
 	if [ ! -x "$yamabiko_path" ]; then
 		logger -t yamabiko "yamabiko not found at $yamabiko_path; install the yamabiko package or run: yamabiko-ctl update"

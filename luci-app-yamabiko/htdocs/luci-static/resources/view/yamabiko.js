@@ -121,7 +121,7 @@ return view.extend({
 				  (st.pid ? ' (PID ' + esc(st.pid) + ')' : '') +
 				  (st.uptime_s ? '，已运行 ' + humanUptime(st.uptime_s) : '')
 				: '<span style="color:red"><strong>未运行</strong></span>' +
-				  (st.enabled === '1' ? '（已启用但没跑起来，看日志）' : '（未启用）');
+				  (st.enabled === '1' ? '（已启用但启动失败，点「查看日志」）' : '（先在下方打开「启用」）');
 			html += '<br/>版本：' + esc(st.version || 'not installed');
 			if (st.server) html += '<br/>当前服务器：' + esc(st.server);
 			if (running && st.mode)
@@ -131,10 +131,20 @@ return view.extend({
 			if (st.today_rx !== undefined)
 				html += '<br/>今日流量：↓ ' + humanBytes(st.today_rx) + ' / ↑ ' + humanBytes(st.today_tx) +
 					'；当前服务器累计：↓ ' + humanBytes(st.server_rx) + ' / ↑ ' + humanBytes(st.server_tx);
-			if (st.ipv6_leak === '1')
-				html += '<br/><span style="color:orange"><strong>IPv6 可能泄漏</strong>：IPv6 默认路由不走隧道，局域网设备可能绕过。建议主路由关 RA/DHCPv6 或设备关 IPv6，点「一键诊断」看详情。</span>';
-			if (st.conntrack === '0')
-				html += '<br/><span style="color:orange"><strong>缺 conntrack 模块</strong>，局域网转发规则加不上。SSH 执行：<code>opkg update &amp;&amp; opkg install iptables-mod-conntrack-extra</code>（25.12 用 apk add），装完重启服务。</span>';
+			if (st.ipv6_mode === 'block' && st.ipv6_blocked === '1')
+				html += '<br/><span style="color:green"><strong>IPv6 拦截中</strong>，设备走 IPv4 隧道。（旁路由仍需主路由关 RA/DHCPv6）</span>';
+			else if (st.ipv6_mode === 'block' && st.enabled === '1' && !running)
+				html += '<br/><span style="color:orange"><strong>IPv6 拦截待生效</strong>：服务没跑起来，先看日志，服务恢复后自动拦截。</span>';
+			else if (st.ipv6_mode === 'block' && st.enabled === '1')
+				html += '<br/><span style="color:orange"><strong>IPv6 拦截失败</strong>：规则没下发，查 nft/ip6tables 是否可用，点「一键诊断」看详情。</span>';
+			else if (st.ipv6_mode !== 'off' && st.ipv6_mode !== 'block' && st.ipv6_leak === '1')
+				html += '<br/><span style="color:orange"><strong>IPv6 可能泄漏</strong>：设备可能绕过隧道。点「一键拦截 IPv6」，或主路由关 RA/DHCPv6。</span>';
+			if (st.conntrack === '0') {
+				var installCmd = (st.pkgmgr === 'apk')
+					? 'apk update &amp;&amp; apk add iptables-mod-conntrack-extra'
+					: 'opkg update &amp;&amp; opkg install iptables-mod-conntrack-extra';
+				html += '<br/><span style="color:orange"><strong>缺 conntrack 模块</strong>，局域网转发受影响。SSH 执行 <code>' + installCmd + '</code> 后重启服务。</span>';
+			}
 			return html;
 		};
 
@@ -194,6 +204,33 @@ return view.extend({
 					closeButton()
 				]);
 			});
+		};
+
+		o = s.option(form.Button, '_ipv6block', _('一键拦截 IPv6 泄漏'));
+		o.inputtitle = _('拦截');
+		o.description = _('把 IPv6 防泄漏设为「拦截」并重启服务：经本机转发的局域网 IPv6 被拒绝，设备回落 IPv4 走隧道。旁路由且 IPv6 网关是主路由时流量不经本机，仍需主路由关 RA/DHCPv6。');
+		o.onclick = function() {
+			ui.showModal(_('一键拦截 IPv6 泄漏'), [
+				E('p', _('将设置 IPv6 防泄漏为「拦截」并重启 Yamabiko 服务。局域网设备的 IPv6 上网会被拒绝并回落 IPv4；路由器自身（包括连服务器）不受影响。')),
+				E('p', _('注意：旁路由且 IPv6 网关是主路由时，设备 IPv6 不经过本机，拦截无效，还需在主路由关 RA/DHCPv6（一键诊断里有命令）。')),
+				E('div', { 'class': 'right' }, [
+					E('button', {
+						'class': 'btn cbi-button cbi-button-positive',
+						'click': function() {
+							return ctl(['ipv6-block']).then(function(out) {
+								ui.hideModal();
+								notify(out || _('已开启拦截'));
+								setTimeout(function() { window.location.reload(); }, 1500);
+							});
+						}
+					}, _('确认拦截')),
+					' ',
+					E('button', {
+						'class': 'btn cbi-button',
+						'click': ui.hideModal
+					}, _('取消'))
+				])
+			]);
 		};
 
 		o = s.option(form.Button, '_speedtest', _('测速选最快'));
@@ -351,6 +388,13 @@ return view.extend({
 		o = s.option(form.Flag, 'watchdog', _('看门狗自动重启'));
 		o.default = '1';
 		o.description = _('核心进程或隧道异常时自动重启服务（带退避，原因记入日志）。');
+
+		o = s.option(form.ListValue, 'ipv6_mode', _('IPv6 防泄漏'));
+		o.value('warn', _('只警告（默认）'));
+		o.value('block', _('拦截：拒绝局域网 IPv6 转发绕过'));
+		o.value('off', _('关闭检查'));
+		o.default = 'warn';
+		o.description = _('隧道是 IPv4 的，设备拿到 IPv6 会绕过。拦截在服务运行时拒绝经本机转发的局域网 IPv6（回落 IPv4），停止服务自动清理；旁路由且 IPv6 网关是主路由时流量不经本机，仍需主路由关 RA/DHCPv6。');
 
 		o = s.option(form.Flag, 'verbose', _('详细日志'));
 		o.default = '0';

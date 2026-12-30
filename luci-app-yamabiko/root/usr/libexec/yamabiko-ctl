@@ -55,6 +55,25 @@ mask_address() {
 	if [ -n "$port" ]; then echo "$masked:****"; else echo "$masked"; fi
 }
 
+# Reliable conntrack match detection. The old probe combined -L with
+# -j/--ctstate, which iptables rejects outright, so it always reported
+# missing even when iptables-mod-conntrack-extra was installed.
+conntrack_ok() {
+	grep -qw conntrack /proc/net/ip_tables_matches 2>/dev/null && return 0
+	for f in /usr/lib/xtables/libxt_conntrack.so /usr/lib/iptables/libxt_conntrack.so; do
+		[ -e "$f" ] && return 0
+	done
+	iptables -m conntrack --help >/dev/null 2>&1
+}
+
+pkg_hint() {
+	if command -v apk >/dev/null 2>&1; then
+		echo "apk update && apk add iptables-mod-conntrack-extra"
+	else
+		echo "opkg update && opkg install iptables-mod-conntrack-extra"
+	fi
+}
+
 cmd_status() {
 	pid="$(pidof yamabiko 2>/dev/null | awk '{print $1}')"
 	# pidof can miss it (renamed binary path); fall back to /proc scan.
@@ -80,11 +99,8 @@ cmd_status() {
 			echo "uptime_s=$(( (up_ticks - start_ticks) / 100 ))"
 	fi
 	# LAN gateway needs the conntrack match; warn instead of log spam.
-	if iptables -w -m conntrack --ctstate ESTABLISHED -j ACCEPT -L FORWARD >/dev/null 2>&1; then
-		echo "conntrack=1"
-	else
-		echo "conntrack=0"
-	fi
+	if conntrack_ok; then echo "conntrack=1"; else echo "conntrack=0"; fi
+	if command -v apk >/dev/null 2>&1; then echo "pkgmgr=apk"; else echo "pkgmgr=opkg"; fi
 	echo "version=$(yamabiko_version)"
 	# current stores the server NAME; first match wins, and an
 	# invalid current falls back to the first list entry (as init).
@@ -118,7 +134,10 @@ cmd_status() {
 		echo "tun_up=0"
 	fi
 	echo "watchdog=$(uci -q get yamabiko.main.watchdog 2>/dev/null || echo 1)"
+	echo "ipv6_mode=$(ipv6_mode)"
 	echo "ipv6_leak=$(ipv6_leak)"
+	echo "ipv6_blocked=$(ipv6_blocked)"
+	echo "ipv6_default_dev=$(ipv6_default_dev)"
 	stats_lines
 	if logread 2>/dev/null | grep -i yamabiko | tail -n 50 | grep -q 'the exit takes streams'; then
 		echo "mode=streams"
@@ -150,6 +169,17 @@ host_of() {
 	esac
 }
 
+# warn (default) / block / off; anything else reads as warn.
+ipv6_mode() {
+	m="$(uci -q get yamabiko.main.ipv6_mode 2>/dev/null)"
+	case "$m" in warn|block|off) echo "$m" ;; *) echo warn ;; esac
+}
+
+ipv6_default_dev() {
+	ip -6 route show default 2>/dev/null | head -n 1 | \
+		sed -n 's/.* dev \([^ ]*\).*/\1/p'
+}
+
 # 1 = IPv6 default route bypasses the (IPv4) tunnel: LAN devices with
 # global IPv6 from the main router's RA/DHCPv6 would leak outside.
 ipv6_leak() {
@@ -157,6 +187,35 @@ ipv6_leak() {
 	def6="$(ip -6 route show default 2>/dev/null | head -n 1)"
 	[ -n "$def6" ] || { echo 0; return; }
 	case "$def6" in *" dev $tun "*) echo 0 ;; *) echo 1 ;; esac
+}
+
+# 1 = the init script's IPv6 forward-block rules are actually live.
+ipv6_blocked() {
+	if command -v nft >/dev/null 2>&1 && \
+	   nft list table inet yamabiko_ipv6 >/dev/null 2>&1; then
+		echo 1; return
+	fi
+	if command -v ip6tables >/dev/null 2>&1 && \
+	   ip6tables -w -C FORWARD -j YAMABIKO6 >/dev/null 2>&1; then
+		echo 1; return
+	fi
+	echo 0
+}
+
+# One-click fix from the status warning: switch to block + restart.
+cmd_ipv6_block() {
+	uci set yamabiko.main.ipv6_mode='block' && uci commit yamabiko || return 1
+	if [ "$(uci -q get yamabiko.main.enabled 2>/dev/null)" = "1" ]; then
+		/etc/init.d/yamabiko restart >/dev/null 2>&1
+		if [ "$(ipv6_blocked)" = "1" ]; then
+			echo "已开启 IPv6 拦截：经本机转发的局域网 IPv6 被拒绝，设备回落 IPv4 走隧道。"
+		else
+			echo "已设为拦截模式并重启，但规则未生效（nft/ip6tables 不可用？看日志）。"
+		fi
+	else
+		echo "已设为拦截模式；服务启用后生效（现在未启用，规则未下发）。"
+	fi
+	echo "注意：旁路由且 IPv6 网关是主路由时，设备 IPv6 不经过本机，拦截无效，仍需在主路由关 RA/DHCPv6。"
 }
 
 stats_lines() {
@@ -219,10 +278,10 @@ cmd_diag() {
 	else
 		echo "✗ DNS 解析失败（检查主路由 DNS / 旁路由网关设置）"
 	fi
-	if iptables -w -m conntrack --ctstate ESTABLISHED -j ACCEPT -L FORWARD >/dev/null 2>&1; then
+	if conntrack_ok; then
 		echo "✓ conntrack 模块正常"
 	else
-		echo "✗ 缺 conntrack 模块：opkg install iptables-mod-conntrack-extra（25.12 用 apk add）"
+		echo "✗ 缺 conntrack 模块：$(pkg_hint)"
 	fi
 	count="$(server_list | wc -l)"
 	if [ "$count" -gt 0 ]; then
@@ -230,8 +289,50 @@ cmd_diag() {
 	else
 		echo "✗ 服务器列表为空，先添加服务器"
 	fi
-	if [ "$(ipv6_leak)" = "1" ]; then
-		echo "⚠ IPv6 可能泄漏：IPv6 默认路由不走隧道，局域网设备拿到主路由 IPv6 后会绕过隧道。建议在主路由关 RA/DHCPv6，或设备关 IPv6。"
+	# --- IPv6 detail (device names only, never addresses: this page
+	# is meant to be screenshotted) ---
+	mode6="$(ipv6_mode)"; leak6="$(ipv6_leak)"; blocked6="$(ipv6_blocked)"
+	dev6="$(ipv6_default_dev)"
+	case "$mode6" in
+		block) echo "IPv6 防泄漏模式：拦截" ;;
+		off) echo "IPv6 防泄漏模式：关闭检查" ;;
+		*) echo "IPv6 防泄漏模式：只警告" ;;
+	esac
+	if [ -n "$dev6" ]; then
+		echo "IPv6 默认路由出口：$dev6"
+	else
+		echo "IPv6 默认路由：无"
+	fi
+	global6="$(ip -6 -o addr show scope global 2>/dev/null | awk '{print $2}' | sort -u | tr '\n' ' ')"
+	if [ -n "$global6" ]; then
+		echo "本机有全局 IPv6 地址的接口：$global6"
+	else
+		echo "本机无全局 IPv6 地址"
+	fi
+	ra="$(uci -q get dhcp.lan.ra 2>/dev/null)"
+	dhcpv6="$(uci -q get dhcp.lan.dhcpv6 2>/dev/null)"
+	case "$ra/$dhcpv6" in
+		server/*|relay/*|*/server|*/relay)
+			echo "⚠ 本机在给局域网发 IPv6（RA=$ra DHCPv6=$dhcpv6）：设备会拿到 IPv6 绕过隧道" ;;
+		disabled/disabled)
+			echo "✓ 本机 RA/DHCPv6 已关，不给局域网发 IPv6" ;;
+		*)
+			echo "本机 RA/DHCPv6：RA=${ra:-未设} DHCPv6=${dhcpv6:-未设}" ;;
+	esac
+	if [ "$blocked6" = "1" ]; then
+		echo "✓ IPv6 拦截规则已下发（经本机转发的局域网 IPv6 被拒绝）"
+	fi
+	if [ "$mode6" = "off" ]; then
+		echo "ℹ IPv6 检查已关闭，不判断是否泄漏"
+	elif [ "$mode6" = "block" ] && [ "$blocked6" = "1" ]; then
+		echo "✓ IPv6 已拦截：设备回落 IPv4 走隧道。旁路由且 IPv6 网关是主路由时流量不经本机，仍需主路由关 RA/DHCPv6。"
+	elif [ "$mode6" = "block" ]; then
+		echo "✗ 拦截模式但规则未下发：服务未启用/未运行，或 nft/ip6tables 不可用。启用服务后重启再看。"
+	elif [ "$leak6" = "1" ]; then
+		echo "⚠ IPv6 可能泄漏：默认路由不走隧道，局域网设备拿到 IPv6 后会绕过。修复任选："
+		echo "  1) 状态区点「一键拦截 IPv6」，或设置里 IPv6 防泄漏选「拦截」（流量经本机时有效）"
+		echo "  2) 主路由关 RA/DHCPv6：uci set dhcp.lan.ra='disabled'; uci set dhcp.lan.dhcpv6='disabled'; uci commit dhcp; /etc/init.d/odhcpd restart"
+		echo "  3) 设备关 IPv6。旁路由场景推荐 2，拦截挡不住不经本机的流量。"
 	else
 		echo "✓ IPv6 无绕过隧道的默认路由"
 	fi
@@ -355,6 +456,7 @@ case "$1" in
 	status) cmd_status ;;
 	diag) cmd_diag ;;
 	speedtest) cmd_speedtest ;;
+	ipv6-block) cmd_ipv6_block ;;
 	switch) shift; cmd_switch "$@" ;;
 	export) cmd_export ;;
 	import) shift; cmd_import "$@" ;;
@@ -365,7 +467,7 @@ case "$1" in
 		/etc/init.d/yamabiko "$1"
 		;;
 	*)
-		echo "usage: $0 {status|diag|speedtest|switch <name>|export|import|log|version|update [version]|start|stop|restart|enable|disable|reload}" >&2
+		echo "usage: $0 {status|diag|speedtest|ipv6-block|switch <name>|export|import|log|version|update [version]|start|stop|restart|enable|disable|reload}" >&2
 		exit 1
 		;;
 esac
