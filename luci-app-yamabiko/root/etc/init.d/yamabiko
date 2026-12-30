@@ -1,57 +1,41 @@
 #!/bin/sh /etc/rc.common
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Yamabiko client procd service for OpenWrt.
-# Generates yamabiko.toml from UCI; password via environment only.
+# Generates yamabiko.toml from UCI. Like the Windows panel, every
+# server in the list becomes a node (tsubasa:// link) and the current
+# server is `active`, so yamabiko itself does make-before-break
+# switching and automatic failover when the active server stops
+# answering. The generated file is mode 600 (it carries the nodes'
+# passwords, as a panel-written config does).
 
 USE_PROCD=1
 START=99
 STOP=10
 
-# Escape a value for a TOML basic string. UCI values are user input;
-# without this a quote/backslash/newline in an address or look-name
-# could break out of the string and inject arbitrary TOML keys.
 toml_escape() {
 	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\000-\037'
 }
 
+# Percent-encode the characters that would break a tsubasa:// link.
+link_escape() {
+	printf '%s' "$1" | sed -e 's/%/%25/g' -e 's/@/%40/g' -e 's/:/%3A/g' \
+		-e 's|/|%2F|g' -e 's/?/%3F/g' -e 's/#/%23/g' -e 's/&/%26/g' \
+		-e 's/=/%3D/g' -e 's/+/%2B/g' -e 's/ /%20/g' | tr -d '\000-\037'
+}
+
 start_service() {
-	local enabled server password current first_srv chosen domestic tun_name tun_addr paths
+	local enabled server password current first_srv chosen chosen_name domestic tun_name tun_addr paths
 	local transport fec obfs look look_name lan_gateway yamabiko_path verbose
+	local ipv6_mode streams_udp streams_http3 max_rate dns_list direct_list rules_list
+	local names_domestic names_probe
 
 	config_load yamabiko
 	config_get_bool enabled main enabled 0
 	[ "$enabled" = "1" ] || return 0
 
-	# Servers live only in the server list; migrate any legacy
-	# main.server/main.password into it first (idempotent).
 	/usr/libexec/yamabiko-migrate 2>/dev/null
 	config_load yamabiko
 	config_get current main current ''
-	first_srv=""
-	chosen=""
-	find_server() {
-		local addr sname
-		config_get addr "$1" address ''
-		[ -n "$addr" ] || return 0
-		[ -n "$first_srv" ] || first_srv="$1"
-		# current stores the server NAME (section ids/@server[N]
-		# indexes are unstable across LuCI saves). First match wins
-		# if names are duplicated.
-		config_get sname "$1" name ''
-		if [ -z "$chosen" ] && [ -n "$sname" ] && [ "$sname" = "$current" ]; then
-			chosen="$1"
-		fi
-		return 0
-	}
-	config_foreach find_server server
-	# Current deleted/invalid: use the first server in the list.
-	[ -n "$chosen" ] || chosen="$first_srv"
-	if [ -z "$chosen" ]; then
-		logger -t yamabiko "no server in the list; add one in LuCI (Services > Yamabiko > 服务器列表)"
-		return 1
-	fi
-	config_get server "$chosen" address ''
-	config_get password "$chosen" password ''
 	config_get domestic main domestic cn
 	config_get tun_name main tun_name 'yama0'
 	config_get tun_addr main tun_addr '10.9.0.2/24'
@@ -64,47 +48,132 @@ start_service() {
 	config_get_bool lan_gateway main lan_gateway 1
 	config_get yamabiko_path main yamabiko_path '/usr/bin/yamabiko'
 	config_get_bool verbose main verbose 0
+	config_get ipv6_mode main ipv6 'block'
+	config_get_bool streams_udp main streams_udp 0
+	config_get_bool streams_http3 main streams_http3 0
+	config_get max_rate main max_rate ''
 
 	# Whitelist/normalize values that land in the generated TOML.
 	case "$paths" in ''|*[!0-9]*) paths=4 ;; esac
 	[ "$paths" -ge 1 ] 2>/dev/null && [ "$paths" -le 64 ] || paths=4
 	case "$transport" in udp|auto|faketcp) ;; *) transport=udp ;; esac
-	case "$domestic" in cn|none) ;; *) domestic=cn ;; esac
+	case "$domestic" in none) ;; [a-z][a-z]) ;; *) domestic=cn ;; esac
 	case "$look" in ''|quic) ;; *) look='' ;; esac
+	case "$ipv6_mode" in block|direct|tunnel) ;; *) ipv6_mode=block ;; esac
+	case "$max_rate" in ''|*[!0-9KMGkmg]*) max_rate='' ;; esac
 	case "$tun_addr" in
-		*[!0-9./]*|'') logger -t yamabiko "invalid tun_addr, using 10.9.0.2/24"; tun_addr='10.9.0.2/24' ;;
+		*[!0-9a-fA-F:./,]*|'') logger -t yamabiko "invalid tun_addr, using 10.9.0.2/24"; tun_addr='10.9.0.2/24' ;;
 	esac
+	# IPv6 through the tunnel needs the v6 address in tun-addr.
+	if [ "$ipv6_mode" = "tunnel" ]; then
+		case "$tun_addr" in *,*:*) ;; *) ipv6_mode=block ;; esac
+	fi
 	case "$tun_name" in *[!A-Za-z0-9_.-]*|'') tun_name='yama0' ;; esac
 
 	if [ ! -x "$yamabiko_path" ]; then
 		logger -t yamabiko "yamabiko not found at $yamabiko_path; install the yamabiko package or run: yamabiko-ctl update"
 		return 1
 	fi
-	if [ -z "$password" ]; then
-		logger -t yamabiko "selected server has no password; fill it in LuCI (Services > Yamabiko > 服务器列表)"
+
+	# Per-node link query from the global transport/obfs/look settings.
+	local ytransport="$transport" query=""
+	[ "$transport" = "auto" ] && ytransport="faketcp-auto"
+	if [ "$look" = "quic" ]; then
+		query="look=quic"
+		[ -n "$look_name" ] && query="$query&sni=$(link_escape "$look_name")"
+	elif [ "$obfs" = "1" ]; then
+		query="obfs=tls"
+	fi
+	[ "$ytransport" != "udp" ] && query="${query:+$query&}transport=$ytransport"
+
+	first_srv=""; chosen=""; chosen_name=""
+	local nodes=""
+	build_node() {
+		local addr sname spass
+		config_get addr "$1" address ''
+		config_get sname "$1" name ''
+		config_get spass "$1" password ''
+		[ -n "$addr" ] && [ -n "$sname" ] && [ -n "$spass" ] || return 0
+		[ -n "$first_srv" ] || first_srv="$1"
+		if [ -z "$chosen" ] && [ "$sname" = "$current" ]; then
+			chosen="$1"; chosen_name="$sname"
+		fi
+		local link="tsubasa://$(link_escape "$spass")@$addr"
+		[ -n "$query" ] && link="$link?$query"
+		link="$link#$(link_escape "$sname")"
+		nodes="${nodes:+$nodes, }\"$(toml_escape "$link")\""
+		return 0
+	}
+	config_foreach build_node server
+	[ -n "$chosen" ] || { chosen="$first_srv"; }
+	if [ -z "$chosen" ] || [ -z "$nodes" ]; then
+		logger -t yamabiko "no usable server in the list; add one in LuCI (Services > Yamabiko > 服务器列表)"
 		return 1
 	fi
+	config_get server "$chosen" address ''
+	config_get password "$chosen" password ''
+	[ -n "$chosen_name" ] || config_get chosen_name "$chosen" name ''
+
+	# Optional lists (UCI list options), each entry validated.
+	dns_list=""; direct_list=""; rules_list=""; names_domestic=""; names_probe=""
+	add_dns() {
+		case "$1" in *[!A-Za-z0-9.:/-]*|'') return 0 ;; esac
+		dns_list="${dns_list:+$dns_list, }\"$(toml_escape "$1")\""
+	}
+	config_list_foreach main dns add_dns
+	[ -n "$dns_list" ] || dns_list='"1.1.1.1", "8.8.8.8"'
+	add_names_domestic() {
+		case "$1" in *[!A-Za-z0-9.:/-]*|'') return 0 ;; esac
+		names_domestic="${names_domestic:+$names_domestic, }\"$(toml_escape "$1")\""
+	}
+	config_list_foreach main names_domestic add_names_domestic
+	add_names_probe() {
+		case "$1" in *[!A-Za-z0-9.:/-]*|'') return 0 ;; esac
+		names_probe="${names_probe:+$names_probe, }\"$(toml_escape "$1")\""
+	}
+	config_list_foreach main names_probe add_names_probe
+	direct_list='"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"'
+	add_direct() {
+		case "$1" in *[!0-9./]*|*/*/*|'') return 0 ;; esac
+		direct_list="$direct_list, \"$(toml_escape "$1")\""
+	}
+	config_list_foreach main direct add_direct
+	add_rule() {
+		# KIND,WHAT,WAY — same kinds/ways as the panel's rules table
+		# (app/tree/lua are desktop-only and refused here).
+		local kind way
+		kind="${1%%,*}"; way="${1##*,}"
+		case "$kind" in suffix|domain|keyword|list|geosite|cidr|country|port|tcp|udp|device) ;; *) return 0 ;; esac
+		case "$way" in direct|proxy|block) ;; *) return 0 ;; esac
+		case "$1" in *'"'*|*'\'*) return 0 ;; esac
+		rules_list="${rules_list:+$rules_list, }\"$(toml_escape "$1")\""
+	}
+	config_list_foreach main rules add_rule
 
 	modprobe tun 2>/dev/null
 
 	local cfg_dir="/var/etc/yamabiko" cfg="/var/etc/yamabiko/yamabiko.toml"
-	local ytransport="$transport" yfec="false" yobfs="false" ygateway="false" yverbose="false"
-	[ "$transport" = "auto" ] && ytransport="faketcp-auto"
+	local yfec="false" yobfs="false" ygateway="false" yverbose="false"
+	local yudp="false" yhttp3="false"
 	[ "$fec" = "1" ] && yfec="true"
-	[ "$obfs" = "1" ] && yobfs="true"
+	[ "$obfs" = "1" ] && [ -z "$look" ] && yobfs="true"
 	[ "$lan_gateway" = "1" ] && ygateway="true"
 	[ "$verbose" = "1" ] && yverbose="true"
+	[ "$streams_udp" = "1" ] && yudp="true"
+	[ "$streams_http3" = "1" ] && yhttp3="true"
 	mkdir -p "$cfg_dir"
 	umask 077
 	{
-		echo "exits = [\"main=$(toml_escape "$server")\"]"
+		echo "nodes = [$nodes]"
+		echo "active = \"$(toml_escape "$chosen_name")\""
 		echo "tun-addr = \"$(toml_escape "$tun_addr")\""
 		echo "tun = \"$(toml_escape "$tun_name")\""
 		echo "paths = $paths"
 		echo "transport = \"$(toml_escape "$ytransport")\""
 		[ -n "$look" ] && echo "look = \"$(toml_escape "$look")\""
 		[ -n "$look_name" ] && echo "look-name = \"$(toml_escape "$look_name")\""
-		echo "dns = [\"1.1.1.1\", \"8.8.8.8\"]"
+		[ -n "$max_rate" ] && echo "max-rate = \"$(toml_escape "$max_rate")\""
+		echo "dns = [$dns_list]"
 		echo "verbose = $yverbose"
 		echo "control = \"unix:$cfg_dir/yamabiko.sock\""
 		echo ""
@@ -116,18 +185,23 @@ start_service() {
 		echo ""
 		echo "[route]"
 		echo "domestic = \"$(toml_escape "$domestic")\""
-		echo "direct = [\"10.0.0.0/8\", \"172.16.0.0/12\", \"192.168.0.0/16\"]"
+		echo "direct = [$direct_list]"
+		[ -n "$rules_list" ] && echo "rules = [$rules_list]"
+		echo "ipv6 = \"$ipv6_mode\""
 		echo ""
 		echo "[names]"
 		echo "enabled = true"
 		echo "auto = true"
+		[ -n "$names_domestic" ] && echo "domestic = [$names_domestic]"
+		[ -n "$names_probe" ] && echo "probe = [$names_probe]"
 		echo ""
 		echo "[gateway]"
 		echo "enabled = $ygateway"
 		echo ""
 		echo "[streams]"
 		echo "tcp = true"
-		echo "udp = false"
+		echo "udp = $yudp"
+		echo "http3 = $yhttp3"
 	} > "$cfg"
 	chmod 600 "$cfg"
 	if ! TSUBASA_PASSWORD="$password" "$yamabiko_path" -check -config "$cfg" >/tmp/yamabiko-check.log 2>&1; then
