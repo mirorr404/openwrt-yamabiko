@@ -13,6 +13,48 @@ yamabiko_version() {
 	fi
 }
 
+# Mask host/IP and port for status output; never print the real endpoint.
+mask_address() {
+	addr="$1"; host="$addr"; port=""
+	[ -n "$addr" ] || return 0
+	case "$addr" in
+		'['*']':*)
+			host="${addr#\[}"; host="${host%%\]*}"
+			port="${addr##*\]:}"
+			case "$port" in ''|*[!0-9]*) port="" ;; esac
+			;;
+		'['*']')
+			host="${addr#\[}"; host="${host%\]}"
+			;;
+		*:*)
+			maybe_host="${addr%:*}"; maybe_port="${addr##*:}"
+			case "$maybe_port" in
+				''|*[!0-9]*) ;;
+				*) case "$maybe_host" in
+					*:*) ;; # bare IPv6: no port
+					*) host="$maybe_host"; port="$maybe_port" ;;
+				   esac ;;
+			esac
+			;;
+	esac
+	case "$host" in
+		*:*)
+			first="${host%%:*}"
+			if [ -n "$first" ]; then masked="$first:****"; else masked="****"; fi
+			;;
+		*.*.*.*)
+			rest="${host#*.}"; masked="${host%%.*}.${rest%%.*}.*.*"
+			;;
+		*.*)
+			masked="${host%%.*}.***"
+			;;
+		*)
+			masked="$(printf '%s' "$host" | cut -c1)***"
+			;;
+	esac
+	if [ -n "$port" ]; then echo "$masked:****"; else echo "$masked"; fi
+}
+
 cmd_status() {
 	pid="$(pidof yamabiko 2>/dev/null | awk '{print $1}')"
 	tun="$(uci -q get yamabiko.main.tun_name 2>/dev/null)"
@@ -30,7 +72,9 @@ cmd_status() {
 	fi
 	if [ -n "$saddr" ]; then
 		sname="$(uci -q get "yamabiko.$cur.name" 2>/dev/null)"
-		echo "server=${sname:-$cur} ($saddr)"
+		# Name for the UI; address only in masked form.
+		echo "server=${sname:-未命名服务器}"
+		echo "server_addr=$(mask_address "$saddr")"
 	fi
 	echo "tun=$tun"
 	if ip link show "$tun" >/dev/null 2>&1; then

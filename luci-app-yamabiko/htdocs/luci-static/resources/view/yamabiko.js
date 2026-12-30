@@ -15,6 +15,45 @@ function notify(text) {
 	ui.addNotification(null, E('p', text), 'info');
 }
 
+/* Mask a server address for table/status display only. This is used
+ * exclusively by textvalue(); cfgvalue() and the modal edit form keep
+ * using the real UCI value, so saving never writes the mask back. */
+function maskAddress(value) {
+	var addr = String(value || '').trim();
+	var host = addr, port = '', m;
+	if (!addr)
+		return '';
+
+	if (addr.charAt(0) === '[') {
+		m = addr.match(/^\[([^\]]+)\](?::([0-9]+))?$/);
+		if (m) {
+			host = m[1];
+			port = m[2] || '';
+		}
+	} else {
+		m = addr.match(/^(.+):([0-9]+)$/);
+		/* A bare IPv6 address has several colons and no port. */
+		if (m && m[1].indexOf(':') === -1) {
+			host = m[1];
+			port = m[2];
+		}
+	}
+
+	var masked;
+	if (/^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$/.test(host)) {
+		var parts = host.split('.');
+		masked = parts[0] + '.' + parts[1] + '.*.*';
+	} else if (host.indexOf(':') !== -1) {
+		var first = host.split(':')[0];
+		masked = first ? first + ':****' : '****';
+	} else if (host.indexOf('.') !== -1) {
+		masked = host.split('.')[0] + '.***';
+	} else {
+		masked = host.charAt(0) + '***';
+	}
+	return masked + (port ? ':****' : '');
+}
+
 return view.extend({
 	load: function() {
 		return Promise.all([
@@ -92,9 +131,8 @@ return view.extend({
 		o = s.option(form.ListValue, 'current', _('当前服务器'));
 		if (servers.length) {
 			servers.forEach(function(sec) {
-				o.value(sec['.name'],
-					(sec.name || sec.address || sec['.name']) +
-					(sec.address ? ' (' + sec.address + ')' : ''));
+				/* Name only: never expose address/port in the selector. */
+				o.value(sec['.name'], sec.name || _('未命名服务器'));
 			});
 			o.default = servers[0]['.name'];
 			o.description = _('从下方「服务器列表」里选当前用的，保存并应用后重启生效。');
@@ -152,7 +190,7 @@ return view.extend({
 		s.addremove = true;
 		s.anonymous = true;
 		s.sortable = true;
-		s.description = _('添加多台 tsubasa 服务端，在上方「当前服务器」里切换。删除当前正在用的服务器后会自动改用列表第一台。');
+		s.description = _('添加多台 tsubasa 服务端，在上方「当前服务器」里切换。删除当前正在用的服务器后会自动改用列表第一台。列表中地址和密码已隐藏，点编辑才显示真实值。');
 
 		o = s.option(form.Value, 'name', _('名称'));
 		o.placeholder = _('如：东京 VPS');
@@ -161,10 +199,17 @@ return view.extend({
 		o = s.option(form.Value, 'address', _('地址'));
 		o.placeholder = 'vps.example.com:15300';
 		o.rmempty = false;
+		/* Table preview only; modal edit/save use cfgvalue/formvalue. */
+		o.textvalue = function(section_id) {
+			return maskAddress(this.cfgvalue(section_id));
+		};
 
 		o = s.option(form.Value, 'password', _('密码'));
 		o.password = true;
 		o.rmempty = false;
+		o.textvalue = function(section_id) {
+			return this.cfgvalue(section_id) ? '••••' : '';
+		};
 		o.description = _('必填，每台服务器填自己的密码，两端必须一致。建议用长随机字符串，不要和其它服务共用。');
 
 		return m.render();

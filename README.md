@@ -53,14 +53,14 @@ linux-amd64 / linux-arm64 预编译核心）。32 位 ARM、mips、riscv64
 ```sh
 # OpenWrt 24.10 及更早（ipk）
 opkg update
-opkg install yamabiko_313.71-2_x86_64.ipk luci-app-yamabiko_313.71-2_all.ipk
+opkg install yamabiko_313.71-4_x86_64.ipk luci-app-yamabiko_313.71-4_all.ipk
 # aarch64 路由器改用：
-# opkg install --force-architecture yamabiko_313.71-2_aarch64_generic.ipk luci-app-yamabiko_313.71-2_all.ipk
+# opkg install --force-architecture yamabiko_313.71-4_aarch64_generic.ipk luci-app-yamabiko_313.71-4_all.ipk
 
 # OpenWrt 25.12+（apk，未签名包必须加 --allow-untrusted，LuCI 上传装不了）
 apk update
-apk add --allow-untrusted ./yamabiko-313.71-r2-x86_64.apk ./luci-app-yamabiko-313.71-r2.apk
-# aarch64 路由器改用 yamabiko-313.71-r2-aarch64_generic.apk
+apk add --allow-untrusted ./yamabiko-313.71-r4-x86_64.apk ./luci-app-yamabiko-313.71-r4.apk
+# aarch64 路由器改用 yamabiko-313.71-r4-aarch64_generic.apk
 ```
 
 依赖（kmod-tun、ip-full、iptables-nft、curl、ca-bundle）会由
@@ -85,6 +85,13 @@ LuCI **服务 → Yamabiko**：先在页面下方「服务器列表」添加服�
 
 **多服务器**：列表可添加多台，在「当前服务器」下拉里切换，
 保存并应用后重启生效；删掉当前服务器会自动改用列表第一台。
+为避免截图或旁人看到时泄露，「当前服务器」和状态区只显示
+服务器名称；列表中的地址只显示掩码（如 `1.2.*.*:****`、
+`vps.***:****`），密码只显示 `••••`。点「编辑」进入编辑表单
+才显示真实地址和密码（密码框默认隐藏，可点显示切换）。
+`yamabiko-ctl status` 同样只输出名称和掩码地址，不输出密码。
+掩码只是界面隐藏，真实值仍保存在权限 600 的
+`/etc/config/yamabiko` 里。
 旧版单服务器配置（默认服务器地址/密码）升级时会自动迁移成
 列表第一项并设为当前服务器，不用手动处理。命令行等价配置：
 
