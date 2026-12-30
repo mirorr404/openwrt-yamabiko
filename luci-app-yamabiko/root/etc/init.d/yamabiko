@@ -22,10 +22,44 @@ toml_escape() {
 # helps when LAN IPv6 actually transits this box; as a side router
 # whose main router is still the IPv6 gateway, devices bypass this
 # box entirely and the main router's RA/DHCPv6 must be turned off.
+# Plugin-owned forwarding rules are native nftables (table inet
+# yamabiko): LAN -> TUN forwarding, return traffic, and masquerade
+# out of the tunnel. No iptables / conntrack-extension package is
+# needed for the plugin itself. Note the upstream core's own netcfg
+# may still invoke iptables internally and log conntrack warnings;
+# that is core behaviour, not a plugin dependency.
+nft_forward_cleanup() {
+	command -v nft >/dev/null 2>&1 && nft delete table inet yamabiko 2>/dev/null
+	return 0
+}
+
+nft_forward_apply() {
+	# $1 = tun name; idempotent (cleanup first).
+	nft_forward_cleanup
+	command -v nft >/dev/null 2>&1 || {
+		logger -t yamabiko "nft not found; LAN forwarding rules not installed (install nftables)"
+		return 1
+	}
+	nft add table inet yamabiko 2>/dev/null && \
+	nft add chain inet yamabiko forward \
+		'{ type filter hook forward priority -5; policy accept; }' 2>/dev/null && \
+	nft add rule inet yamabiko forward ct state established,related accept 2>/dev/null && \
+	nft add rule inet yamabiko forward oifname "$1" accept 2>/dev/null && \
+	nft add rule inet yamabiko forward iifname "$1" accept 2>/dev/null && \
+	nft add chain inet yamabiko postrouting \
+		'{ type nat hook postrouting priority 100; policy accept; }' 2>/dev/null && \
+	nft add rule inet yamabiko postrouting oifname "$1" masquerade 2>/dev/null && {
+		logger -t yamabiko "nft forwarding on: LAN <-> $1, masquerade out of $1"
+		return 0
+	}
+	nft_forward_cleanup
+	logger -t yamabiko "nft forwarding rules failed; LAN gateway may not forward"
+	return 1
+}
+
 ipv6_block_cleanup() {
-	if command -v nft >/dev/null 2>&1; then
-		nft delete table inet yamabiko_ipv6 2>/dev/null
-	fi
+	command -v nft >/dev/null 2>&1 && nft delete table inet yamabiko_ipv6 2>/dev/null
+	# Remove legacy ip6tables chain from r11-r14 if present.
 	if command -v ip6tables >/dev/null 2>&1; then
 		while ip6tables -w -C FORWARD -j YAMABIKO6 2>/dev/null; do
 			ip6tables -w -D FORWARD -j YAMABIKO6 2>/dev/null || break
@@ -37,7 +71,7 @@ ipv6_block_cleanup() {
 }
 
 ipv6_block_apply() {
-	# $1 = tun name; idempotent (cleanup first).
+	# $1 = tun name; idempotent (cleanup first). nft only.
 	ipv6_block_cleanup
 	if command -v nft >/dev/null 2>&1; then
 		nft add table inet yamabiko_ipv6 2>/dev/null && \
@@ -53,25 +87,12 @@ ipv6_block_apply() {
 		}
 		nft delete table inet yamabiko_ipv6 2>/dev/null
 	fi
-	if command -v ip6tables >/dev/null 2>&1; then
-		ip6tables -w -N YAMABIKO6 2>/dev/null
-		ip6tables -w -F YAMABIKO6 2>/dev/null && \
-		ip6tables -w -A YAMABIKO6 -o "$1" -j RETURN 2>/dev/null && \
-		ip6tables -w -A YAMABIKO6 -d fe80::/10 -j RETURN 2>/dev/null && \
-		ip6tables -w -A YAMABIKO6 -d fc00::/7 -j RETURN 2>/dev/null && \
-		ip6tables -w -A YAMABIKO6 -d ff00::/8 -j RETURN 2>/dev/null && \
-		ip6tables -w -A YAMABIKO6 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null && \
-		ip6tables -w -I FORWARD 1 -j YAMABIKO6 2>/dev/null && {
-			logger -t yamabiko "IPv6 leak block on (ip6tables): LAN IPv6 forwarding rejected except via $1"
-			return 0
-		}
-		ipv6_block_cleanup
-	fi
-	logger -t yamabiko "IPv6 leak block failed: no working nft/ip6tables; LAN IPv6 may leak"
+	logger -t yamabiko "IPv6 leak block failed: nft unavailable; LAN IPv6 may leak"
 	return 1
 }
 
 stop_service() {
+	nft_forward_cleanup
 	ipv6_block_cleanup
 }
 
@@ -82,6 +103,7 @@ start_service() {
 	config_load yamabiko
 	config_get_bool enabled main enabled 0
 	if [ "$enabled" != "1" ]; then
+		nft_forward_cleanup
 		ipv6_block_cleanup
 		return 0
 	fi
@@ -148,6 +170,11 @@ start_service() {
 		ipv6_block_apply "$tun_name"
 	else
 		ipv6_block_cleanup
+	fi
+	if [ "$lan_gateway" = "1" ]; then
+		nft_forward_apply "$tun_name"
+	else
+		nft_forward_cleanup
 	fi
 
 	if [ ! -x "$yamabiko_path" ]; then

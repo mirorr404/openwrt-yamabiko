@@ -136,14 +136,14 @@ return view.extend({
 			else if (st.ipv6_mode === 'block' && st.enabled === '1' && !running)
 				html += '<br/><span style="color:orange"><strong>IPv6 拦截待生效</strong>：服务没跑起来，先看日志，服务恢复后自动拦截。</span>';
 			else if (st.ipv6_mode === 'block' && st.enabled === '1')
-				html += '<br/><span style="color:orange"><strong>IPv6 拦截失败</strong>：规则没下发，查 nft/ip6tables 是否可用，点「一键诊断」看详情。</span>';
+				html += '<br/><span style="color:orange"><strong>IPv6 拦截失败</strong>：规则没下发，查 nft 是否可用，点「一键诊断」看详情。</span>';
 			else if (st.ipv6_mode !== 'off' && st.ipv6_mode !== 'block' && st.ipv6_leak === '1')
 				html += '<br/><span style="color:orange"><strong>IPv6 可能泄漏</strong>：设备可能绕过隧道。点「一键拦截 IPv6」，或主路由关 RA/DHCPv6。</span>';
-			if (st.conntrack === '0') {
+			if (st.nft === '0') {
 				var installCmd = (st.pkgmgr === 'apk')
-					? 'apk update &amp;&amp; apk add iptables-mod-conntrack-extra'
-					: 'opkg update &amp;&amp; opkg install iptables-mod-conntrack-extra';
-				html += '<br/><span style="color:orange"><strong>缺 conntrack 模块</strong>，局域网转发受影响。SSH 执行 <code>' + installCmd + '</code> 后重启服务。</span>';
+					? 'apk update &amp;&amp; apk add nftables'
+					: 'opkg update &amp;&amp; opkg install nftables';
+				html += '<br/><span style="color:orange"><strong>缺 nft</strong>，局域网转发规则下发不了。SSH 执行 <code>' + installCmd + '</code> 后重启服务。</span>';
 			}
 			return html;
 		};
@@ -196,7 +196,7 @@ return view.extend({
 
 		o = s.option(form.Button, '_diag', _('一键诊断'));
 		o.inputtitle = _('诊断');
-		o.description = _('检查进程、TUN、路由、DNS、conntrack、IPv6 泄漏，结论可截图反馈。');
+		o.description = _('检查进程、TUN、路由、DNS、nft 转发、IPv6 泄漏，结论可截图反馈。');
 		o.onclick = function() {
 			return ctl(['diag']).then(function(out) {
 				ui.showModal(_('Yamabiko 自检'), [

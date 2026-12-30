@@ -8,7 +8,7 @@ set -eu
 cd "$(dirname "$0")/.."
 OUT="${1:-dist}"
 VERSION="314.03"
-PKGREL="14"
+PKGREL="15"
 APK="${APK_BIN:-apk}"
 mkdir -p "$OUT"
 OUT_ABS="$(cd "$OUT" && pwd)"
@@ -94,7 +94,7 @@ cat > "$stage/pre-deinstall" <<'EOF'
 exit 0
 EOF
 make_apk luci-app-yamabiko noarch "$stage/data" \
-	"libc luci-base kmod-tun ip-full iptables-nft curl ca-bundle" \
+	"libc luci-base kmod-tun ip-full nftables curl ca-bundle" \
 	"LuCI support for Yamabiko, the tsubasa VPN client" \
 	"$stage/post-install" "luci-app-yamabiko-${VERSION}-r${PKGREL}.apk" "$stage/pre-deinstall"
 rm -rf "$stage"
@@ -116,7 +116,7 @@ build_yamabiko() {
 		fi
 	done
 	make_apk yamabiko "$arch" "$stage/data" \
-		"libc kmod-tun ip-full iptables-nft curl ca-bundle" \
+		"libc kmod-tun ip-full nftables curl ca-bundle" \
 		"Yamabiko VPN client for tsubasa: TCP stream mode, split routing, LAN gateway" \
 		"" "yamabiko-${VERSION}-r${PKGREL}-${arch}.apk"
 	rm -rf "$stage"

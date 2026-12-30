@@ -7,7 +7,7 @@ set -eu
 cd "$(dirname "$0")/.."
 OUT="${1:-dist}"
 VERSION="314.03"
-PKGREL="14"
+PKGREL="15"
 mkdir -p "$OUT"
 
 # Force package permissions regardless of build-host umask / source modes:
@@ -101,7 +101,7 @@ cat > "$stage/prerm" <<'EOF'
 exit 0
 EOF
 make_ipk luci-app-yamabiko all "$stage/data" \
-	"libc, luci-base, kmod-tun, ip-full, iptables-nft, curl, ca-bundle" \
+	"libc, luci-base, kmod-tun, ip-full, nftables, curl, ca-bundle" \
 	"LuCI support for Yamabiko, the tsubasa VPN client"
 rm -rf "$stage"
 
@@ -122,7 +122,7 @@ build_yamabiko() {
 		fi
 	done
 	make_ipk yamabiko "$arch" "$stage/data" \
-		"libc, kmod-tun, ip-full, iptables-nft, curl, ca-bundle" \
+		"libc, kmod-tun, ip-full, nftables, curl, ca-bundle" \
 		"Yamabiko VPN client for tsubasa: TCP stream mode, split routing, LAN gateway"
 	rm -rf "$stage"
 }

@@ -55,23 +55,14 @@ mask_address() {
 	if [ -n "$port" ]; then echo "$masked:****"; else echo "$masked"; fi
 }
 
-# Reliable conntrack match detection. The old probe combined -L with
-# -j/--ctstate, which iptables rejects outright, so it always reported
-# missing even when iptables-mod-conntrack-extra was installed.
-conntrack_ok() {
-	grep -qw conntrack /proc/net/ip_tables_matches 2>/dev/null && return 0
-	for f in /usr/lib/xtables/libxt_conntrack.so /usr/lib/iptables/libxt_conntrack.so; do
-		[ -e "$f" ] && return 0
-	done
-	iptables -m conntrack --help >/dev/null 2>&1
+# Plugin rules are native nftables; check nft, not iptables conntrack.
+nft_ok() { command -v nft >/dev/null 2>&1 && nft list tables >/dev/null 2>&1; }
+nft_forward_ok() {
+	command -v nft >/dev/null 2>&1 && nft list table inet yamabiko >/dev/null 2>&1
 }
-
 pkg_hint() {
-	if command -v apk >/dev/null 2>&1; then
-		echo "apk update && apk add iptables-mod-conntrack-extra"
-	else
-		echo "opkg update && opkg install iptables-mod-conntrack-extra"
-	fi
+	if command -v apk >/dev/null 2>&1; then echo "apk update && apk add nftables";
+	else echo "opkg update && opkg install nftables"; fi
 }
 
 cmd_status() {
@@ -98,8 +89,8 @@ cmd_status() {
 		[ -n "$start_ticks" ] && [ -n "$up_ticks" ] && \
 			echo "uptime_s=$(( (up_ticks - start_ticks) / 100 ))"
 	fi
-	# LAN gateway needs the conntrack match; warn instead of log spam.
-	if conntrack_ok; then echo "conntrack=1"; else echo "conntrack=0"; fi
+	if nft_ok; then echo "nft=1"; else echo "nft=0"; fi
+	if nft_forward_ok; then echo "nft_forward=1"; else echo "nft_forward=0"; fi
 	if command -v apk >/dev/null 2>&1; then echo "pkgmgr=apk"; else echo "pkgmgr=opkg"; fi
 	echo "version=$(yamabiko_version)"
 	# current stores the server NAME; first match wins, and an
@@ -195,10 +186,6 @@ ipv6_blocked() {
 	   nft list table inet yamabiko_ipv6 >/dev/null 2>&1; then
 		echo 1; return
 	fi
-	if command -v ip6tables >/dev/null 2>&1 && \
-	   ip6tables -w -C FORWARD -j YAMABIKO6 >/dev/null 2>&1; then
-		echo 1; return
-	fi
 	echo 0
 }
 
@@ -210,7 +197,7 @@ cmd_ipv6_block() {
 		if [ "$(ipv6_blocked)" = "1" ]; then
 			echo "已开启 IPv6 拦截：经本机转发的局域网 IPv6 被拒绝，设备回落 IPv4 走隧道。"
 		else
-			echo "已设为拦截模式并重启，但规则未生效（nft/ip6tables 不可用？看日志）。"
+			echo "已设为拦截模式并重启，但规则未生效（nft 不可用？看日志）。"
 		fi
 	else
 		echo "已设为拦截模式；服务启用后生效（现在未启用，规则未下发）。"
@@ -278,11 +265,13 @@ cmd_diag() {
 	else
 		echo "✗ DNS 解析失败（检查主路由 DNS / 旁路由网关设置）"
 	fi
-	if conntrack_ok; then
-		echo "✓ conntrack 模块正常"
+	if nft_ok; then
+		if nft_forward_ok; then echo "✓ nft 转发规则已下发（table inet yamabiko）";
+		else echo "ℹ nft 可用，转发规则未下发（服务未运行或局域网网关未开）"; fi
 	else
-		echo "✗ 缺 conntrack 模块：$(pkg_hint)"
+		echo "✗ 缺 nft：$(pkg_hint)"
 	fi
+	echo "ℹ 插件规则为 nft 原生，不需要 iptables/conntrack 扩展包；上游核心 netcfg 若仍调 iptables 并在日志报 conntrack 警告，那是核心自身行为。"
 	count="$(server_list | wc -l)"
 	if [ "$count" -gt 0 ]; then
 		echo "✓ 服务器列表 $count 台，当前：$(uci -q get yamabiko.main.current 2>/dev/null)"
@@ -327,7 +316,7 @@ cmd_diag() {
 	elif [ "$mode6" = "block" ] && [ "$blocked6" = "1" ]; then
 		echo "✓ IPv6 已拦截：设备回落 IPv4 走隧道。旁路由且 IPv6 网关是主路由时流量不经本机，仍需主路由关 RA/DHCPv6。"
 	elif [ "$mode6" = "block" ]; then
-		echo "✗ 拦截模式但规则未下发：服务未启用/未运行，或 nft/ip6tables 不可用。启用服务后重启再看。"
+		echo "✗ 拦截模式但规则未下发：服务未启用/未运行，或 nft 不可用。启用服务后重启再看。"
 	elif [ "$leak6" = "1" ]; then
 		echo "⚠ IPv6 可能泄漏：默认路由不走隧道，局域网设备拿到 IPv6 后会绕过。修复任选："
 		echo "  1) 状态区点「一键拦截 IPv6」，或设置里 IPv6 防泄漏选「拦截」（流量经本机时有效）"
