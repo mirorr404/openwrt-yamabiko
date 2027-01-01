@@ -1,104 +1,28 @@
 #!/bin/sh /etc/rc.common
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-# Yamabiko client procd service for OpenWrt.
-# Generates yamabiko.toml from UCI; password via environment only.
+# Yamabiko client procd service for OpenWrt (r22).
+# Generates yamabiko.toml from UCI (see yamabiko-lib): TUN mode uses
+# nodes+active (core automatic failover; switching the current
+# server is save + restart, as in r16), SOCKS mode uses a single
+# exit + socks-listen with the password in the environment.
 
 USE_PROCD=1
 START=99
 STOP=10
 
-# Escape a value for a TOML basic string. UCI values are user input;
-# without this a quote/backslash/newline in an address or look-name
-# could break out of the string and inject arbitrary TOML keys.
-toml_escape() {
-	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\000-\037'
-}
-
-# IPv6 leak block (ipv6_mode=block): reject LAN IPv6 forwarded by
-# this router anywhere except into the tunnel, so devices fall back
-# to IPv4 through yamabiko instead of leaking around it. Only the
-# forward path is touched: the router's own output stays open, the
-# yamabiko server itself may be reached over IPv6. Note this only
-# helps when LAN IPv6 actually transits this box; as a side router
-# whose main router is still the IPv6 gateway, devices bypass this
-# box entirely and the main router's RA/DHCPv6 must be turned off.
-# r6-style rules: plugin adds NO forwarding rules, upstream core
-# netcfg (iptables) handles LAN forwarding. Cleanup below only
-# removes leftovers from r15 (nft tables) / interim r16 chains.
-# IPv6 block uses ip6tables. No conntrack-extra dependency.
-legacy_nft_cleanup() {
-	# $1 = table name (yamabiko | yamabiko_ipv6), r15 leftovers.
-	command -v nft >/dev/null 2>&1 && nft delete table inet "$1" 2>/dev/null
-	return 0
-}
-
-iptables_forward_cleanup() {
-	legacy_nft_cleanup yamabiko
-	if command -v iptables >/dev/null 2>&1; then
-		while iptables -w -C FORWARD -j YAMABIKO 2>/dev/null; do
-			iptables -w -D FORWARD -j YAMABIKO 2>/dev/null || break
-		done
-		iptables -w -F YAMABIKO 2>/dev/null
-		iptables -w -X YAMABIKO 2>/dev/null
-		while iptables -t nat -w -C POSTROUTING -j YAMABIKO 2>/dev/null; do
-			iptables -t nat -w -D POSTROUTING -j YAMABIKO 2>/dev/null || break
-		done
-		iptables -t nat -w -F YAMABIKO 2>/dev/null
-		iptables -t nat -w -X YAMABIKO 2>/dev/null
-	fi
-	return 0
-}
-
-
-ipv6_block_cleanup() {
-	legacy_nft_cleanup yamabiko_ipv6
-	if command -v ip6tables >/dev/null 2>&1; then
-		while ip6tables -w -C FORWARD -j YAMABIKO6 2>/dev/null; do
-			ip6tables -w -D FORWARD -j YAMABIKO6 2>/dev/null || break
-		done
-		ip6tables -w -F YAMABIKO6 2>/dev/null
-		ip6tables -w -X YAMABIKO6 2>/dev/null
-	fi
-	return 0
-}
-
-ipv6_block_apply() {
-	# $1 = tun name; idempotent (cleanup first). ip6tables chain
-	# YAMABIKO6: into the tunnel and link-local/ULA/multicast pass,
-	# everything else forwarded is rejected.
-	ipv6_block_cleanup
-	command -v ip6tables >/dev/null 2>&1 || {
-		logger -t yamabiko "IPv6 leak block failed: ip6tables unavailable; LAN IPv6 may leak (install iptables-nft)"
-		return 1
-	}
-	if ip6tables -w -N YAMABIKO6 2>/dev/null && \
-	   ip6tables -w -A YAMABIKO6 -o "$1" -j ACCEPT 2>/dev/null && \
-	   ip6tables -w -A YAMABIKO6 -d fe80::/10 -j ACCEPT 2>/dev/null && \
-	   ip6tables -w -A YAMABIKO6 -d fc00::/7 -j ACCEPT 2>/dev/null && \
-	   ip6tables -w -A YAMABIKO6 -d ff00::/8 -j ACCEPT 2>/dev/null && \
-	   { ip6tables -w -A YAMABIKO6 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || \
-	     ip6tables -w -A YAMABIKO6 -j DROP 2>/dev/null; } && \
-	   ip6tables -w -I FORWARD 1 -j YAMABIKO6 2>/dev/null; then
-		logger -t yamabiko "IPv6 leak block on (ip6tables YAMABIKO6): LAN IPv6 forwarding rejected except via $1"
-		return 0
-	fi
-	ipv6_block_cleanup
-	logger -t yamabiko "IPv6 leak block failed: ip6tables rules rejected; LAN IPv6 may leak"
-	return 1
-}
+. /usr/libexec/yamabiko-lib
 
 stop_service() {
+	clear_start_error
 	iptables_forward_cleanup
 	ipv6_block_cleanup
 }
 
 start_service() {
-	local enabled server password current first_srv chosen domestic tun_name tun_addr paths
-	local transport fec obfs look look_name lan_gateway yamabiko_path verbose ipv6_mode
-
-	config_load yamabiko
-	config_get_bool enabled main enabled 0
+	local enabled yamabiko_path
+	enabled="$(uci_get main.enabled)"
 	if [ "$enabled" != "1" ]; then
+		clear_start_error
 		iptables_forward_cleanup
 		ipv6_block_cleanup
 		return 0
@@ -107,131 +31,43 @@ start_service() {
 	# Servers live only in the server list; migrate any legacy
 	# main.server/main.password into it first (idempotent).
 	/usr/libexec/yamabiko-migrate 2>/dev/null
-	config_load yamabiko
-	config_get current main current ''
-	first_srv=""
-	chosen=""
-	find_server() {
-		local addr sname
-		config_get addr "$1" address ''
-		[ -n "$addr" ] || return 0
-		[ -n "$first_srv" ] || first_srv="$1"
-		# current stores the server NAME (section ids/@server[N]
-		# indexes are unstable across LuCI saves). First match wins
-		# if names are duplicated.
-		config_get sname "$1" name ''
-		if [ -z "$chosen" ] && [ -n "$sname" ] && [ "$sname" = "$current" ]; then
-			chosen="$1"
-		fi
-		return 0
-	}
-	config_foreach find_server server
-	# Current deleted/invalid: use the first server in the list.
-	[ -n "$chosen" ] || chosen="$first_srv"
-	if [ -z "$chosen" ]; then
-		logger -t yamabiko "no server in the list; add one in LuCI (Services > Yamabiko > 服务器列表)"
+
+	yamabiko_path="$(uci_get main.yamabiko_path)"
+	[ -n "$yamabiko_path" ] || yamabiko_path="/usr/bin/yamabiko"
+	if [ ! -x "$yamabiko_path" ]; then
+		record_start_error "核心未安装（$yamabiko_path 不存在）：装 yamabiko 核心包后会自动启动"
+		logger -t yamabiko "yamabiko not found at $yamabiko_path; install the yamabiko package"
 		return 1
 	fi
-	config_get server "$chosen" address ''
-	config_get password "$chosen" password ''
-	config_get domestic main domestic cn
-	config_get tun_name main tun_name 'yama0'
-	config_get tun_addr main tun_addr '10.9.0.2/24'
-	config_get paths main paths '4'
-	config_get transport main transport 'udp'
-	config_get_bool fec main fec 1
-	config_get_bool obfs main obfs 1
-	config_get look main look ''
-	config_get look_name main look_name ''
-	config_get_bool lan_gateway main lan_gateway 1
-	config_get yamabiko_path main yamabiko_path '/usr/bin/yamabiko'
-	config_get_bool verbose main verbose 0
-	config_get ipv6_mode main ipv6_mode 'warn'
-	case "$ipv6_mode" in warn|block|off) ;; *) ipv6_mode='warn' ;; esac
 
-	# Whitelist/normalize values that land in the generated TOML.
-	case "$paths" in ''|*[!0-9]*) paths=4 ;; esac
-	[ "$paths" -ge 1 ] 2>/dev/null && [ "$paths" -le 64 ] || paths=4
-	case "$transport" in udp|auto|faketcp) ;; *) transport=udp ;; esac
-	case "$domestic" in cn|none) ;; *) domestic=cn ;; esac
-	case "$look" in ''|quic) ;; *) look='' ;; esac
-	case "$tun_addr" in
-		*[!0-9./]*|'') logger -t yamabiko "invalid tun_addr, using 10.9.0.2/24"; tun_addr='10.9.0.2/24' ;;
-	esac
-	case "$tun_name" in *[!A-Za-z0-9_.-]*|'') tun_name='yama0' ;; esac
-
-	# Fail closed: apply the IPv6 block before the core starts, so a
-	# config error or dead core cannot leave LAN IPv6 leaking.
-	if [ "$ipv6_mode" = "block" ]; then
-		ipv6_block_apply "$tun_name"
-	else
-		ipv6_block_cleanup
-	fi
+	# Fail closed: sync the IPv6 block before generating/starting,
+	# so a config error or dead core cannot leave LAN IPv6 leaking.
+	# (SOCKS mode has no TUN forwarding; ipv6_sync cleans up there.)
+	ipv6_sync
 	# r6-style: plugin adds no forwarding rules; core netcfg does.
 	iptables_forward_cleanup
 
-	if [ ! -x "$yamabiko_path" ]; then
-		logger -t yamabiko "yamabiko not found at $yamabiko_path; install the yamabiko package or run: yamabiko-ctl update"
-		return 1
-	fi
-	if [ -z "$password" ]; then
-		logger -t yamabiko "selected server has no password; fill it in LuCI (Services > Yamabiko > 服务器列表)"
+	mkdir -p "$YAMABIKO_CFG_DIR" /etc/yamabiko-mesh
+	chmod 700 /etc/yamabiko-mesh 2>/dev/null
+	if ! gen_config "$YAMABIKO_CFG"; then
+		record_start_error "生成配置失败：$GEN_ERROR"
+		logger -t yamabiko "$GEN_ERROR"
 		return 1
 	fi
 
 	modprobe tun 2>/dev/null
-
-	local cfg_dir="/var/etc/yamabiko" cfg="/var/etc/yamabiko/yamabiko.toml"
-	local ytransport="$transport" yfec="false" yobfs="false" ygateway="false" yverbose="false"
-	[ "$transport" = "auto" ] && ytransport="faketcp-auto"
-	[ "$fec" = "1" ] && yfec="true"
-	[ "$obfs" = "1" ] && yobfs="true"
-	[ "$lan_gateway" = "1" ] && ygateway="true"
-	[ "$verbose" = "1" ] && yverbose="true"
-	mkdir -p "$cfg_dir"
-	umask 077
-	{
-		echo "exits = [\"main=$(toml_escape "$server")\"]"
-		echo "tun-addr = \"$(toml_escape "$tun_addr")\""
-		echo "tun = \"$(toml_escape "$tun_name")\""
-		echo "paths = $paths"
-		echo "transport = \"$(toml_escape "$ytransport")\""
-		[ -n "$look" ] && echo "look = \"$(toml_escape "$look")\""
-		[ -n "$look_name" ] && echo "look-name = \"$(toml_escape "$look_name")\""
-		echo "dns = [\"1.1.1.1\", \"8.8.8.8\"]"
-		echo "verbose = $yverbose"
-		echo "control = \"unix:$cfg_dir/yamabiko.sock\""
-		echo ""
-		echo "[fec]"
-		echo "enabled = $yfec"
-		echo ""
-		echo "[obfs]"
-		echo "enabled = $yobfs"
-		echo ""
-		echo "[route]"
-		echo "domestic = \"$(toml_escape "$domestic")\""
-		echo "direct = [\"10.0.0.0/8\", \"172.16.0.0/12\", \"192.168.0.0/16\"]"
-		echo ""
-		echo "[names]"
-		echo "enabled = true"
-		echo "auto = true"
-		echo ""
-		echo "[gateway]"
-		echo "enabled = $ygateway"
-		echo ""
-		echo "[streams]"
-		echo "tcp = true"
-		echo "udp = false"
-	} > "$cfg"
-	chmod 600 "$cfg"
-	if ! TSUBASA_PASSWORD="$password" "$yamabiko_path" -check -config "$cfg" >/tmp/yamabiko-check.log 2>&1; then
-		logger -t yamabiko "config check failed: $(cat /tmp/yamabiko-check.log 2>/dev/null)"; rm -f /tmp/yamabiko-check.log
+	if ! TSUBASA_PASSWORD="$GEN_PASSWORD" "$yamabiko_path" -check -config "$YAMABIKO_CFG" >/tmp/yamabiko-check.log 2>&1; then
+		record_start_error "核心配置校验失败：$(head -n 1 /tmp/yamabiko-check.log 2>/dev/null)"
+		logger -t yamabiko "config check failed: $(cat /tmp/yamabiko-check.log 2>/dev/null)"
+		rm -f /tmp/yamabiko-check.log
 		return 1
 	fi
+	rm -f /tmp/yamabiko-check.log
+	clear_start_error
 
 	procd_open_instance
-	procd_set_param command "$yamabiko_path" -config "$cfg"
-	procd_set_param env TSUBASA_PASSWORD="$password"
+	procd_set_param command "$yamabiko_path" -config "$YAMABIKO_CFG"
+	procd_set_param env TSUBASA_PASSWORD="$GEN_PASSWORD"
 	procd_set_param respawn 3600 5 5
 	procd_set_param stdout 1
 	procd_set_param stderr 1
@@ -252,7 +88,15 @@ service_triggers() {
 	procd_add_reload_trigger yamabiko
 }
 
+# Save & apply = restart (r16 behaviour; no hot settings).
+# Disabled: stop only -- do not re-register an empty procd
+# service definition after the kill (r26-fix).
 reload_service() {
+	if [ "$(uci_get main.enabled)" != "1" ]; then
+		logger -t yamabiko "disabled in UCI, stopping service"
+		stop
+		return 0
+	fi
 	stop
 	start
 }

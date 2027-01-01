@@ -21,6 +21,12 @@
 				],
 				"/tmp/yamabiko-import.conf": [
 					"write"
+				],
+				"/tmp/yamabiko-links.txt": [
+					"write"
+				],
+				"/tmp/yamabiko-join.txt": [
+					"write"
 				]
 			}
 		}

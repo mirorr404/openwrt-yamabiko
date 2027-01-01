@@ -1,6 +1,7 @@
 config yamabiko 'main'
 	option enabled '0'
 	option current ''
+	option mode 'tun'
 	option domestic 'cn'
 	option tun_name 'yama0'
 	option tun_addr '10.9.0.2/24'
@@ -15,3 +16,10 @@ config yamabiko 'main'
 	option verbose '0'
 	option watchdog '1'
 	option ipv6_mode 'warn'
+	option socks_listen '127.0.0.1:1080'
+	# DNS lists (set in LuCI 设置 > 分流 / DNS; absent = default):
+	# list dns '1.1.1.1'              # 隧道 DNS, IPv4 only; default 1.1.1.1/8.8.8.8
+	# list names_domestic '223.5.5.5' # 国内 DNS, IPv4 or https://IP/dns-query; default core
+	# list names_probe '8.8.8.8'      # 探测 DNS, IPv4 or https://IP/dns-query; default core
+	option subscription_url ''
+	option subscription_updated ''

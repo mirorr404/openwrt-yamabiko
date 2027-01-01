@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Minimal fake `uci` for tests: get/show/set/add/delete/commit/reorder.
+
+State is the UCI config file itself (FAKE_UCI_FILE, or <dir>/<config>
+with -c). Anonymous section ids are persisted as `# fake-id:` comments
+so they stay stable across invocations like real uci hash ids.
+Only the yamabiko config is expected; other configs error out.
+"""
+import os
+import re
+import sys
+
+
+def tokenize(line):
+    """Split a UCI line respecting single/double quotes."""
+    out, cur, i, quoted = [], "", 0, False
+    while i < len(line):
+        c = line[i]
+        if c in "'\"":
+            q = c
+            i += 1
+            while i < len(line) and line[i] != q:
+                cur += line[i]
+                i += 1
+            i += 1
+            quoted = True
+        elif c == "\\" and i + 1 < len(line):
+            cur += line[i + 1]
+            i += 2
+        elif c.isspace():
+            if cur or quoted:
+                out.append(cur)
+                cur, quoted = "", False
+            i += 1
+        else:
+            cur += c
+            i += 1
+    if cur or quoted:
+        out.append(cur)
+    return out
+
+
+class Section:
+    def __init__(self, stype, name, sid):
+        self.type, self.name, self.id = stype, name, sid
+        self.options = []  # list of [key, value, is_list]
+
+    def get(self, key):
+        vals = [v for k, v, _ in self.options if k == key]
+        return vals
+
+    def set(self, key, value):
+        self.options = [o for o in self.options if o[0] != key]
+        self.options.append([key, value, False])
+
+    def delete_opt(self, key):
+        before = len(self.options)
+        self.options = [o for o in self.options if o[0] != key]
+        return len(self.options) != before
+
+
+def parse(path):
+    sections, pending_id = [], None
+    if not os.path.exists(path):
+        return sections
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for raw in f:
+            line = raw.strip()
+            if line.startswith("# fake-id:"):
+                pending_id = line.split(":", 1)[1].strip()
+                continue
+            if not line or line.startswith("#"):
+                continue
+            toks = tokenize(line)
+            if not toks:
+                continue
+            if toks[0] == "config" and len(toks) >= 2:
+                name = toks[2] if len(toks) >= 3 else None
+                sid = pending_id or name or "cfg%04d" % (len(sections) + 1)
+                sections.append(Section(toks[1], name, sid))
+                pending_id = None
+            elif toks[0] in ("option", "list") and len(toks) >= 3 and sections:
+                sections[-1].options.append([toks[1], toks[2], toks[0] == "list"])
+    return sections
+
+
+def esc(v):
+    return "'" + v.replace("'", "'\\''") + "'"
+
+
+def save(path, sections):
+    lines = []
+    for sec in sections:
+        if not sec.name:
+            lines.append("# fake-id: %s" % sec.id)
+            lines.append("config %s" % sec.type)
+        else:
+            lines.append("config %s %s" % (sec.type, esc(sec.name)))
+        for k, v, is_list in sec.options:
+            lines.append("\t%s %s %s" % ("list" if is_list else "option", k, esc(v)))
+        lines.append("")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    os.replace(tmp, path)
+
+
+def find(sections, ref):
+    if ref.startswith("@"):
+        m = re.match(r"@([^[]+)\[(-?\d+)\]$", ref)
+        if not m:
+            return None
+        same = [s for s in sections if s.type == m.group(1)]
+        idx = int(m.group(2))
+        if idx < 0:
+            idx += len(same)
+        return same[idx] if 0 <= idx < len(same) else None
+    for sec in sections:
+        if sec.id == ref or sec.name == ref:
+            return sec
+    return None
+
+
+def main(argv):
+    args, confdir = [], None
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "-q":
+            i += 1
+        elif a == "-c":
+            confdir = argv[i + 1]
+            i += 2
+        elif a.startswith("-c"):
+            confdir = a[2:]
+            i += 1
+        else:
+            args.append(a)
+            i += 1
+    if not args:
+        return 1
+    cmd, rest = args[0], args[1:]
+
+    def config_path(name):
+        if confdir:
+            return os.path.join(confdir, name)
+        if name == "yamabiko" and os.environ.get("FAKE_UCI_FILE"):
+            return os.environ["FAKE_UCI_FILE"]
+        return None
+
+    if cmd == "commit":
+        return 0
+    if cmd == "add":
+        if len(rest) != 2:
+            return 1
+        path = config_path(rest[0])
+        if not path:
+            return 1
+        sections = parse(path)
+        nums = [int(s.id[3:]) for s in sections
+                if re.match(r"cfg\d+$", s.id or "")]
+        sid = "cfg%04d" % ((max(nums) + 1) if nums else 1)
+        sections.append(Section(rest[1], None, sid))
+        save(path, sections)
+        print(sid)
+        return 0
+    if not rest:
+        return 1
+    target = rest[0]
+    parts = target.split(".")
+    cfg = parts[0]
+    path = config_path(cfg)
+    if not path:
+        return 1
+    sections = parse(path)
+
+    if cmd == "show":
+        want = parts[1] if len(parts) > 1 else None
+        shown = 0
+        for sec in sections:
+            if want and sec.id != want and sec.name != want:
+                continue
+            shown += 1
+            print("%s.%s=%s" % (cfg, sec.id, sec.type))
+            keys = []
+            for k, _, _ in sec.options:
+                if k not in keys:
+                    keys.append(k)
+            for k in keys:
+                vals = sec.get(k)
+                print("%s.%s.%s=%s" % (cfg, sec.id, k,
+                                       " ".join(esc(v) for v in vals)))
+        return 0 if shown else 1
+    if len(parts) < 2:
+        return 1
+    sec = find(sections, parts[1])
+    if cmd == "get":
+        if sec is None or len(parts) < 3:
+            return 1
+        vals = sec.get(parts[2])
+        if not vals:
+            return 1
+        print(" ".join(vals))
+        return 0
+    if cmd == "set":
+        if "=" not in target:
+            return 1
+        lhs, value = target.split("=", 1)
+        lparts = lhs.split(".")
+        if len(lparts) == 2:  # set config.section=type
+            if sec is None:
+                sections.append(Section(value, lparts[1], lparts[1]))
+            else:
+                sec.type = value
+            save(path, sections)
+            return 0
+        if sec is None:
+            return 1
+        sec.set(lparts[2], value)
+        save(path, sections)
+        return 0
+    if cmd == "delete":
+        if sec is None:
+            return 1
+        if len(parts) >= 3:
+            if not sec.delete_opt(parts[2]):
+                return 1
+        else:
+            sections.remove(sec)
+        save(path, sections)
+        return 0
+    if cmd == "reorder":
+        if "=" not in target or sec is None:
+            return 1
+        idx = int(target.split("=", 1)[1])
+        sections.remove(sec)
+        sections.insert(max(0, min(idx, len(sections))), sec)
+        save(path, sections)
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

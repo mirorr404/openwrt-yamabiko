@@ -1,7 +1,18 @@
 #!/bin/sh
 chmod 600 /etc/config/yamabiko 2>/dev/null
 /usr/libexec/yamabiko-migrate 2>/dev/null
-/etc/init.d/yamabiko enable 2>/dev/null
+# Respect the UCI enabled switch instead of unconditionally
+# enabling the service: enabled=1 gets the boot link; a fresh
+# install (ships enabled=0, no servers yet) also gets it so
+# flipping 启用 in LuCI survives reboot (init won't run the
+# core while enabled=0); an existing config with enabled=0 is
+# a deliberate disable and stays disabled across upgrade/reboot.
+if [ "$(uci -q get yamabiko.main.enabled)" = "1" ]; then
+	/etc/init.d/yamabiko enable 2>/dev/null
+elif [ -z "$(uci -q get yamabiko.main.current)" ] && \
+     ! uci -q show yamabiko 2>/dev/null | grep -q '=server$'; then
+	/etc/init.d/yamabiko enable 2>/dev/null
+fi
 rm -rf /tmp/luci-indexcache /tmp/luci-modulecache 2>/dev/null
 /etc/init.d/rpcd reload 2>/dev/null
 exit 0

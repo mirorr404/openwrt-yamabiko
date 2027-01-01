@@ -1,9 +1,21 @@
 #!/bin/sh
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-# Helper for luci-app-yamabiko: status, service control, log, update.
+# Helper for luci-app-yamabiko: status, service control, log,
+# link/subscription import, panel status, Machines, SOCKS keys,
+# concurrent speedtest, status+panel combined poll, traffic
+# history, server sort/batch-delete/single-link export.
+#  (r22: r21 + r17 DNS settings; still no manual hot switch, no
+# one-click core update, no hot settings; switching servers
+# restarts the service, as in r16.)
 
 YAMABIKO="${YAMABIKO_PATH:-/usr/bin/yamabiko}"
-DEFAULT_VERSION="314.67"
+# Overridable for tests; defaults are the on-router paths. rpcd does
+# not pass caller-controlled environment to exec helpers.
+INIT_SCRIPT="${YAMABIKO_INIT:-/etc/init.d/yamabiko}"
+STATS_STATE="${YAMABIKO_STATS_STATE:-/tmp/yamabiko-stats.state}"
+if [ -n "${YAMABIKO_LIB:-}" ] && [ -f "$YAMABIKO_LIB" ]; then . "$YAMABIKO_LIB"
+elif [ -f /usr/libexec/yamabiko-lib ]; then . /usr/libexec/yamabiko-lib
+elif [ -f "$(dirname "$0")/yamabiko-lib" ]; then . "$(dirname "$0")/yamabiko-lib"; fi
 
 yamabiko_version() {
 	if [ -x "$YAMABIKO" ]; then
@@ -98,7 +110,15 @@ cmd_status() {
 	if iptables_ok; then echo "iptables=1"; else echo "iptables=0"; fi
 	if iptables_forward_ok; then echo "iptables_forward=1"; else echo "iptables_forward=0"; fi
 	if command -v apk >/dev/null 2>&1; then echo "pkgmgr=apk"; else echo "pkgmgr=opkg"; fi
-	echo "version=$(yamabiko_version)"
+	ver="$(yamabiko_version)"
+	echo "version=$ver"
+	if [ -x "$YAMABIKO" ]; then echo "core_installed=1"; else echo "core_installed=0"; fi
+	# Only meaningful while enabled and down; a stale record from
+	# before a manual stop must not read as a current failure.
+	if [ "$running" != "1" ] && [ "$(uci -q get yamabiko.main.enabled 2>/dev/null)" = "1" ]; then
+		se="$(last_start_error 2>/dev/null)"
+		[ -n "$se" ] && echo "start_error=$se"
+	fi
 	# current stores the server NAME; first match wins, and an
 	# invalid current falls back to the first list entry (as init).
 	cur="$(uci -q get yamabiko.main.current 2>/dev/null)"
@@ -136,6 +156,35 @@ cmd_status() {
 	echo "ipv6_blocked=$(ipv6_blocked)"
 	echo "ipv6_default_dev=$(ipv6_default_dev)"
 	stats_lines
+	echo "mode_cfg=$(uci -q get yamabiko.main.mode 2>/dev/null || echo tun)"
+	echo "socks_listen=$(uci -q get yamabiko.main.socks_listen 2>/dev/null)"
+	if [ -S "$YAMABIKO_SOCK" ]; then echo "panel=1"; else echo "panel=0"; fi
+	# Actual exit from the core (automatic failover may have moved
+	# it away from the configured current server). Name only.
+	# SOCKS mode has no TUN counters; surface core byte counters.
+	if [ -S "$YAMABIKO_SOCK" ]; then
+		panel_json="$(panel_get /status 2>/dev/null)"
+		cactive="$(printf '%s' "$panel_json" | sed -n 's/.*"active"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+		[ -n "$cactive" ] && echo "core_active=$cactive"
+		if [ "$(uci -q get yamabiko.main.mode 2>/dev/null)" = "socks" ]; then
+			srx="$(printf '%s' "$panel_json" | sed -n 's/.*"bytes_down"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' | head -n 1)"
+			stx="$(printf '%s' "$panel_json" | sed -n 's/.*"bytes_up"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' | head -n 1)"
+			[ -n "$srx" ] && echo "rx_bytes=$srx"
+			[ -n "$stx" ] && echo "tx_bytes=$stx"
+		fi
+	fi
+	# Subscription: masked host + update time only. The stored URL
+	# may carry a token and is never echoed back to the page.
+	sub_url="$(uci -q get yamabiko.main.subscription_url 2>/dev/null)"
+	if [ -n "$sub_url" ]; then
+		echo "subscription_saved=1"
+		sub_host="${sub_url#*://}"; sub_host="${sub_host%%/*}"
+		sub_host="${sub_host##*@}"; sub_host="${sub_host%%:*}"
+		echo "subscription_host=$(mask_address "$sub_host")"
+	else
+		echo "subscription_saved=0"
+	fi
+	echo "subscription_updated=$(uci -q get yamabiko.main.subscription_updated 2>/dev/null)"
 	if logread 2>/dev/null | grep -i yamabiko | tail -n 50 | grep -q 'the exit takes streams'; then
 		echo "mode=streams"
 	elif logread 2>/dev/null | grep -i yamabiko | tail -n 50 | grep -q 'PACKET MODE'; then
@@ -222,15 +271,26 @@ stats_lines() {
 			if [ "$d" = "$today" ]; then
 				today_rx=$((today_rx + rx)); today_tx=$((today_tx + tx))
 			fi
-			if [ -n "$cur" ] && [ "$s" = "$cur" ]; then
+			if [ -n "$cur" ] && [ "$(stats_decode "$s")" = "$cur" ]; then
 				srv_rx=$((srv_rx + rx)); srv_tx=$((srv_tx + tx))
 			fi
 		done < "$STATS_FILE"
 	fi
-	# Add not-yet-flushed pending deltas from the monitor.
-	if [ -f /tmp/yamabiko-stats.state ]; then
+	# Add not-yet-flushed pending deltas from the monitor. The
+	# state file is parsed, never sourced: a server name with a
+	# quote must not turn it into shell code. Surrounding single
+	# quotes from older monitors are stripped.
+	if [ -f "$STATS_STATE" ]; then
 		pend_rx=0; pend_tx=0; pend_date=""; pend_server=""
-		. /tmp/yamabiko-stats.state 2>/dev/null
+		while IFS='=' read -r k v; do
+			case "$v" in \'*\') v="${v#\'}"; v="${v%\'}" ;; esac
+			case "$k" in
+				pend_rx) case "$v" in ''|*[!0-9]*) ;; *) pend_rx="$v" ;; esac ;;
+				pend_tx) case "$v" in ''|*[!0-9]*) ;; *) pend_tx="$v" ;; esac ;;
+				pend_date) pend_date="$v" ;;
+				pend_server) pend_server="$v" ;;
+			esac
+		done < "$STATS_STATE"
 		if [ "$pend_date" = "$today" ]; then
 			today_rx=$((today_rx + pend_rx)); today_tx=$((today_tx + pend_tx))
 		fi
@@ -252,14 +312,20 @@ cmd_diag() {
 	if [ "$enabled" = "1" ]; then echo "✓ 服务已启用"; else echo "✗ 服务未启用（设置里打开「启用」）"; fi
 	pid="$(pidof yamabiko 2>/dev/null | awk '{print $1}')"
 	if [ -n "$pid" ]; then echo "✓ 核心进程运行中 (PID $pid)"; else echo "✗ 核心进程未运行（看日志找原因）"; fi
-	if ip link show "$tun" >/dev/null 2>&1; then
+	diag_socks=0
+	[ "$(uci -q get yamabiko.main.mode 2>/dev/null)" = "socks" ] && diag_socks=1
+	if [ "$diag_socks" = "1" ]; then
+		echo "ℹ SOCKS 模式：无 TUN，监听 $(uci -q get yamabiko.main.socks_listen 2>/dev/null)（单出口，无多节点故障转移/Lanes/局域网网关）"
+	elif ip link show "$tun" >/dev/null 2>&1; then
 		addr="$(ip -o addr show dev "$tun" 2>/dev/null | awk '{print $4}' | head -n 1)"
 		if [ -n "$addr" ]; then echo "✓ TUN $tun 已启动，地址 $addr"; else echo "⚠ TUN $tun 存在但没有地址"; fi
 	else
 		echo "✗ TUN $tun 不存在（核心没起来或 kmod-tun 未装）"
 	fi
 	route_dev="$(ip route get 1.1.1.1 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1)"
-	if [ "$route_dev" = "$tun" ]; then
+	if [ "$diag_socks" = "1" ]; then
+		echo "ℹ SOCKS 模式不改默认路由，设备需手动填代理才走隧道出口"
+	elif [ "$route_dev" = "$tun" ]; then
 		echo "✓ 默认流量走隧道 ($tun)"
 	elif [ -n "$route_dev" ]; then
 		echo "⚠ 1.1.1.1 走 $route_dev（国内直连时部分地址直连是正常的；全部不走隧道则检查分流/网关设置）"
@@ -271,6 +337,15 @@ cmd_diag() {
 	else
 		echo "✗ DNS 解析失败（检查主路由 DNS / 旁路由网关设置）"
 	fi
+	# DNS settings summary: counts/defaults only, values not shown
+	# (this page is meant to be screenshotted).
+	dns_n="$(uci -q get yamabiko.main.dns 2>/dev/null | wc -w)"
+	dom_n="$(uci -q get yamabiko.main.names_domestic 2>/dev/null | wc -w)"
+	probe_n="$(uci -q get yamabiko.main.names_probe 2>/dev/null | wc -w)"
+	if [ "$dns_n" -gt 0 ]; then dns_desc="隧道自定义 $dns_n 个"; else dns_desc="隧道默认 1.1.1.1/8.8.8.8"; fi
+	if [ "$dom_n" -gt 0 ]; then dom_desc="国内自定义 $dom_n 个"; else dom_desc="国内核心默认"; fi
+	if [ "$probe_n" -gt 0 ]; then probe_desc="探测自定义 $probe_n 个"; else probe_desc="探测核心默认"; fi
+	echo "ℹ DNS 设置：$dns_desc，$dom_desc，$probe_desc（分流 / DNS 页修改，保存并应用后生效）"
 	if iptables_ok; then echo "✓ iptables 可用（转发由核心 netcfg 处理，插件不加转发规则）";
 	else echo "✗ 缺 iptables：$(pkg_hint)"; fi
 	echo "ℹ IPv6 拦截用 ip6tables 链 YAMABIKO6；不依赖 iptables-mod-conntrack-extra。"
@@ -334,26 +409,59 @@ cmd_diag() {
 	else
 		echo "⚠ 日志里还没看到连接成功标志（the exit takes streams）"
 	fi
+	echo "运行模式：$(uci -q get yamabiko.main.mode 2>/dev/null || echo tun)（tun=多节点自动故障转移，socks=单出口代理）"
+	if [ -S "$YAMABIKO_SOCK" ]; then echo "✓ control 接口可用（核心状态/Flows/域名记录/Machines）"; else echo "⚠ control 接口不可用（核心未运行）"; fi
+	echo "分流规则 $(uci -q get yamabiko.main.rules 2>/dev/null | wc -w) 条，Lanes $(uci -q show yamabiko 2>/dev/null | grep -c '=lane$') 个，SOCKS 密钥 $(uci -q show yamabiko 2>/dev/null | grep -c '=sockskey$') 把（内容不显示）"
 	echo "把这页截图发给维护者即可定位问题（地址已隐藏）。"
 }
 
 cmd_speedtest() {
-	best=""; best_ms=""
-	server_list | while IFS="$(printf '\t')" read -r name addr; do
-		host="$(host_of "$addr")"
-		case "$host" in
-			*:*) out="$(ping6 -c 3 -W 2 "$host" 2>/dev/null)" ;;
-			*) out="$(ping -c 3 -W 2 "$host" 2>/dev/null)" ;;
-		esac
-		ms="$(printf '%s' "$out" | sed -n 's/.*avg[^=]*= [0-9.]*\/\([0-9.]*\)\/.*/\1/p' | head -n 1)"
-		if [ -n "$ms" ]; then
-			echo "result=$name|$ms"
-		else
-			echo "result=$name|timeout"
-		fi
+	# Parallel ping (all servers at once, so total time does not
+	# grow with the list), reporting avg ms + packet loss per
+	# server. The current exit also gets the core's measured
+	# RTT/loss (panel stats) so the UI can blend both into its
+	# ranking score. Names only, never addresses. BusyBox sh:
+	# background jobs + wait, results via per-index tmp files.
+	tmpd="$(mktemp -d /tmp/yamabiko-speed.XXXXXX)" || return 1
+	idx=0
+	server_list > "$tmpd/list"
+	while IFS="$(printf '\t')" read -r name addr; do
+		idx=$((idx + 1))
+		(
+			host="$(host_of "$addr")"
+			case "$host" in
+				*:*) out="$(ping6 -c 3 -W 2 "$host" 2>/dev/null)" ;;
+				*) out="$(ping -c 3 -W 2 "$host" 2>/dev/null)" ;;
+			esac
+			ms="$(printf '%s' "$out" | sed -n 's/.*avg[^=]*= [0-9.]*\/\([0-9.]*\)\/.*/\1/p' | head -n 1)"
+			loss="$(printf '%s' "$out" | sed -n 's/.*[^0-9]\([0-9]*\)% packet loss.*/\1/p' | head -n 1)"
+			[ -n "$loss" ] || loss=100
+			if [ -n "$ms" ]; then
+				printf 'result=%s\t%s\t%s\n' "$name" "$ms" "$loss" > "$tmpd/$idx"
+			else
+				printf 'result=%s\ttimeout\t%s\n' "$name" "$loss" > "$tmpd/$idx"
+			fi
+		) &
+	done < "$tmpd/list"
+	wait
+	i=1
+	while [ "$i" -le "$idx" ]; do
+		[ -f "$tmpd/$i" ] && cat "$tmpd/$i"
+		i=$((i + 1))
 	done
+	rm -rf "$tmpd"
+	if [ -S "$YAMABIKO_SOCK" ]; then
+		panel_json="$(panel_get /status 2>/dev/null)"
+		if [ -n "$panel_json" ]; then
+			crtt="$(printf '%s' "$panel_json" | sed -n 's/.*"rtt_ms"[[:space:]]*:[[:space:]]*\([0-9.]*\).*/\1/p' | head -n 1)"
+			closs="$(printf '%s' "$panel_json" | sed -n 's/.*"loss_pct"[[:space:]]*:[[:space:]]*\([0-9.]*\).*/\1/p' | head -n 1)"
+			cactive="$(printf '%s' "$panel_json" | sed -n 's/.*"active"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+			[ -n "$crtt" ] && echo "core_rtt=$crtt"
+			[ -n "$closs" ] && echo "core_loss=$closs"
+			[ -n "$cactive" ] && echo "core_active=$cactive"
+		fi
+	fi
 }
-
 cmd_switch() {
 	name="$1"
 	[ -n "$name" ] || { echo "用法：switch <服务器名称>"; return 1; }
@@ -395,56 +503,499 @@ cmd_import() {
 }
 
 
+# --- panel / Machines / route-try (core control socket) ---
+# Same HTTP-over-unix-socket interface the Windows panel uses.
+# /config/fields is deliberately NOT exposed: it contains node
+# passwords. No hot-switch or hot-config endpoint is called here:
+# switching servers and applying settings restart the service.
+
+panel_get() {
+	[ -S "$YAMABIKO_SOCK" ] || return 1
+	curl -s --max-time 5 --unix-socket "$YAMABIKO_SOCK" "http://localhost$1" 2>/dev/null
+}
+panel_post() {
+	# $1 path, $2 optional data file
+	[ -S "$YAMABIKO_SOCK" ] || return 1
+	if [ -n "${2:-}" ]; then
+		curl -s --max-time 25 -X POST --unix-socket "$YAMABIKO_SOCK" \
+			--data-binary "@$2" "http://localhost$1" 2>/dev/null
+	else
+		curl -s --max-time 25 -X POST --unix-socket "$YAMABIKO_SOCK" \
+			"http://localhost$1" 2>/dev/null
+	fi
+}
+cmd_panel() { panel_get /status || echo '{"error":"core not running"}'; }
+cmd_flows() { panel_get /flows || echo '{"flows":[]}'; }
+cmd_connections() { panel_get /connections || echo '[]'; }
+cmd_names() { panel_get /names || echo '{"enabled":false}'; }
+cmd_mesh() { panel_get /mesh || echo '{"state":"none"}'; }
+cmd_mesh_new() {
+	if [ "$(uci -q get yamabiko.main.mode 2>/dev/null)" = "socks" ]; then
+		echo "Machines 需要 TUN 模式：SOCKS 单出口模式下核心不做机器网络。先在设置里切回 TUN 全局并保存重启。"
+		return 1
+	fi
+	out="$(panel_post /mesh/new)" || { echo "核心未运行，先启用服务（Machines 需要 TUN 模式）。"; return 1; }
+	echo "${out:-已创建机器网络，把邀请发给其它机器加入。}"
+}
+cmd_mesh_leave() {
+	out="$(panel_post /mesh/leave)" || { echo "核心未运行。"; return 1; }
+	echo "${out:-已离开机器网络。}"
+}
+cmd_mesh_join() {
+	src="${1:-/tmp/yamabiko-join.txt}"
+	[ -f "$src" ] || { echo "找不到邀请文件"; return 1; }
+	[ -f "$YAMABIKO_CFG" ] || { echo "服务还没生成配置，先启用并启动一次。"; return 1; }
+	path="$(uci -q get yamabiko.main.yamabiko_path 2>/dev/null)"; path="${path:-$YAMABIKO}"
+	out="$("$path" -join -config "$YAMABIKO_CFG" < "$src" 2>&1)"
+	rc=$?
+	rm -f "$src"
+	if [ $rc -eq 0 ]; then echo "已加入机器网络。${out}"; else echo "加入失败：$out"; return 1; fi
+}
+cmd_route_try() {
+	name="$1"
+	[ -n "$name" ] || { echo "用法：route-try <域名>"; return 1; }
+	for q in "name" "host" "addr" "q"; do
+		out="$(panel_get "/route/try?$q=$(url_escape "$name")")"
+		case "$out" in
+			''|*'404'*|*'no rules'*|*'not found'*) continue ;;
+			*) echo "$out"; return 0 ;;
+		esac
+	done
+	echo "查不到（核心未运行，或当前没有分流规则）。"
+	return 1
+}
+
+# --- link / subscription import ---
+# Parse tsubasa:// links (one per line, extra text ignored) into the
+# server list. Validates host:port + password, de-duplicates by
+# address+password (existing and within the batch), makes names
+# unique, and never echoes addresses/passwords back (counts only),
+# so the result is safe to screenshot.
+import_links_from() {
+	# $1 = file with candidate text; $2 = source (manual|subscription)
+	# Prints summary; returns 0 when at least one valid link was seen.
+	added=0; skipped=0; invalid=0; removed=0
+	src_kind="${2:-manual}"
+	seen_pairs=""
+	# Existing address|password pairs for de-duplication.
+	existing=""
+	for sec in $(server_sections); do
+		existing="$existing
+$(uci -q get "yamabiko.$sec.address" 2>/dev/null)|$(uci -q get "yamabiko.$sec.password" 2>/dev/null)"
+	done
+	while IFS= read -r line || [ -n "$line" ]; do
+		# Extract every tsubasa:// token on the line.
+		rest="$line"
+		while :; do
+			case "$rest" in
+				*tsubasa://*) rest="tsubasa://${rest#*tsubasa://}" ;;
+				*) break ;;
+			esac
+			link="$(printf '%s' "$rest" | awk '{print $1}')"
+			rest="${rest#"$link"}"
+			# Strip trailing punctuation from prose/subscription text.
+			link="$(printf '%s' "$link" | sed 's/[",;，。；）)]*$//')"
+			body="${link#tsubasa://}"
+			case "$body" in *@*) ;; *) invalid=$((invalid+1)); continue ;; esac
+			pass_enc="${body%%@*}"; after="${body#*@}"
+			name_enc=""
+			case "$after" in *'#'*) name_enc="${after#*#}"; after="${after%%#*}" ;; esac
+			query=""
+			case "$after" in *'?'*) query="${after#*\?}"; after="${after%%\?*}" ;; esac
+			addr="$after"
+			pass="$(pct_decode "$pass_enc" | tr -d '\000-\037')"
+			name="$(pct_decode "$name_enc" | tr -d '\000-\037')"
+			# Validate address host:port (IPv6 in brackets).
+			hostport_ok=0
+			case "$addr" in
+				'['*']':*)
+					port="${addr##*]:}"
+					case "$port" in ''|*[!0-9]*) ;; *) hostport_ok=1 ;; esac
+					;;
+				*:*)
+					h="${addr%:*}"; port="${addr##*:}"
+					case "$h" in ''|*:*|*/*|*[[:space:]]*) ;;
+						*) case "$port" in ''|*[!0-9]*) ;; *) hostport_ok=1 ;; esac ;;
+					esac
+					;;
+			esac
+			if [ "$hostport_ok" != "1" ] || [ -z "$pass" ] || [ "$port" -lt 1 ] 2>/dev/null || [ "$port" -gt 65535 ] 2>/dev/null; then
+				invalid=$((invalid+1)); continue
+			fi
+			seen_pairs="$seen_pairs
+$addr|$pass"
+			case "$existing" in
+				*"
+$addr|$pass"*) skipped=$((skipped+1)); continue ;;
+			esac
+			[ -n "$name" ] || name="导入服务器"
+			# ' and | corrupt shell-sourced state / pipe-delimited
+			# stats in old versions; = breaks UCI/current parsing.
+			name="$(printf '%s' "$name" | tr "'|=" '---')"
+			# Unique name: append -2, -3, ...
+			base_name="$name"; n=2
+			while :; do
+				dup=0
+				for sec in $(server_sections); do
+					[ "$(uci -q get "yamabiko.$sec.name" 2>/dev/null)" = "$name" ] && dup=1
+				done
+				[ "$dup" = "0" ] && break
+				name="$base_name-$n"; n=$((n+1))
+			done
+			sec="$(uci add yamabiko server)" || { invalid=$((invalid+1)); continue; }
+			uci set "yamabiko.$sec.name=$name"
+			uci set "yamabiko.$sec.address=$addr"
+			uci set "yamabiko.$sec.password=$pass"
+			# Mark origin so a subscription refresh can remove
+			# nodes the provider deleted without touching manual
+			# nodes (existing unmarked nodes count as manual).
+			uci set "yamabiko.$sec.source=$src_kind"
+			# Per-node query: transport / obfs / look / sni.
+			old_ifs="$IFS"; IFS='&'
+			for kv in $query; do
+				k="${kv%%=*}"; v="$(pct_decode "${kv#*=}")"
+				case "$k" in
+					transport) case "$v" in udp|faketcp|faketcp-auto|auto) uci set "yamabiko.$sec.transport=$v" ;; esac ;;
+					obfs) case "$v" in tls|1|true) uci set "yamabiko.$sec.obfs=1" ;; 0|false|none) uci set "yamabiko.$sec.obfs=0" ;; esac ;;
+					look) case "$v" in quic) uci set "yamabiko.$sec.look=quic" ;; esac ;;
+					sni|look-name) [ -n "$v" ] && uci set "yamabiko.$sec.look_name=$v" ;;
+				esac
+			done
+			IFS="$old_ifs"
+			existing="$existing
+$addr|$pass"
+			added=$((added+1))
+		done
+	done < "$1"
+	# Subscription refresh: remove subscription-sourced nodes that
+	# are no longer in the subscription. Only when the fetch yielded
+	# at least one valid link, so a broken/empty response cannot
+	# wipe the list. Manual nodes are never removed here.
+	if [ "$src_kind" = "subscription" ] && [ $((added + skipped)) -gt 0 ]; then
+		cur_name="$(uci -q get yamabiko.main.current 2>/dev/null)"
+		cur_removed=0
+		for sec in $(server_sections); do
+			[ "$(uci -q get "yamabiko.$sec.source" 2>/dev/null)" = "subscription" ] || continue
+			pair="$(uci -q get "yamabiko.$sec.address" 2>/dev/null)|$(uci -q get "yamabiko.$sec.password" 2>/dev/null)"
+			case "$seen_pairs" in
+				*"
+$pair"*) ;;
+				*)
+					[ "$(uci -q get "yamabiko.$sec.name" 2>/dev/null)" = "$cur_name" ] && cur_removed=1
+					uci -q delete "yamabiko.$sec"
+					removed=$((removed+1))
+					;;
+			esac
+		done
+		if [ "$cur_removed" = "1" ]; then
+			# Current node vanished from the subscription: fall
+			# back to the first remaining server.
+			new_cur=""
+			for sec in $(server_sections); do
+				new_cur="$(uci -q get "yamabiko.$sec.name" 2>/dev/null)"
+				[ -n "$new_cur" ] && break
+			done
+			uci set "yamabiko.main.current=$new_cur"
+		fi
+	fi
+	if [ "$added" -gt 0 ] || [ "$removed" -gt 0 ]; then
+		uci commit yamabiko
+		# First server ever: make it current.
+		if [ -z "$(uci -q get yamabiko.main.current 2>/dev/null)" ]; then
+			for sec in $(server_sections); do
+				uci set "yamabiko.main.current=$(uci -q get "yamabiko.$sec.name" 2>/dev/null)"
+				uci commit yamabiko
+				break
+			done
+		fi
+	fi
+	if [ "$src_kind" = "subscription" ]; then
+		echo "订阅更新完成：新增 $added 台，重复跳过 $skipped 台，移除已下架的订阅节点 $removed 台（手动节点不受影响），无效 $invalid 条。地址与密码未回显；保存并应用后生效。"
+	else
+		echo "导入完成：新增 $added 台，重复跳过 $skipped 台，无效 $invalid 条。地址与密码未回显；在服务器列表里查看（已掩码），保存并应用后生效。"
+	fi
+	[ $((added + skipped)) -gt 0 ]
+}
+
+cmd_import_links() {
+	src="${1:-/tmp/yamabiko-links.txt}"
+	[ -f "$src" ] || { echo "找不到链接文件"; return 1; }
+	import_links_from "$src" manual
+	rc=$?
+	rm -f "$src"
+	return $rc
+}
+
+# Decode base64 file $1 to stdout. Stock OpenWrt has no base64
+# applet and we deliberately don't add a hard dependency for it
+# (a missing-feed dependency once made the package uninstallable),
+# so fall back to a pure-awk decoder when the command is absent
+# or rejects the input (e.g. missing padding / URL-safe alphabet,
+# both of which the awk decoder tolerates).
+b64_decode_file() {
+	if command -v base64 >/dev/null 2>&1; then
+		# Decode via a temp file so a partial decode followed by
+		# failure can't pollute the fallback's output.
+		_b64_tmp="$(mktemp /tmp/yamabiko-b64.XXXXXX)" || return 1
+		if base64 -d "$1" > "$_b64_tmp" 2>/dev/null; then
+			cat "$_b64_tmp"; rm -f "$_b64_tmp"; return 0
+		fi
+		rm -f "$_b64_tmp"
+	fi
+	awk '
+		BEGIN { alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" }
+		{ gsub(/[ \t\r]/, ""); gsub(/-/, "+"); gsub(/_/, "/"); s = s $0 }
+		END {
+			sub(/=+$/, "", s)
+			n = length(s)
+			if (n % 4 == 1) exit 1
+			for (i = 1; i <= n; i++)
+				if (!index(alpha, substr(s, i, 1))) exit 1
+			for (i = 1; i <= n; i += 4) {
+				chunk = substr(s, i, 4); cl = length(chunk)
+				v = 0
+				for (j = 1; j <= cl; j++)
+					v = v * 64 + index(alpha, substr(chunk, j, 1)) - 1
+				for (j = cl; j < 4; j++) v = v * 64
+				printf "%c", int(v / 65536) % 256
+				if (cl > 2) printf "%c", int(v / 256) % 256
+				if (cl > 3) printf "%c", v % 256
+			}
+		}' "$1"
+}
+
+cmd_import_sub() {
+	url="$1"
+	case "$url" in http://*|https://*) ;; *) echo "订阅地址应以 http:// 或 https:// 开头"; return 1 ;; esac
+	tmp="$(mktemp /tmp/yamabiko-sub.XXXXXX)" || return 1
+	if ! curl -L --fail --connect-timeout 15 --max-time 60 -o "$tmp" "$url" 2>/dev/null; then
+		rm -f "$tmp"; echo "订阅拉取失败（检查地址与路由器网络）。"; return 1
+	fi
+	# Many subscriptions are base64 of the link list; detect and
+	# decode (awk fallback when no base64 command; see above).
+	if ! grep -q 'tsubasa://' "$tmp"; then
+		if b64_decode_file "$tmp" > "$tmp.dec" 2>/dev/null && grep -q 'tsubasa://' "$tmp.dec"; then
+			mv "$tmp.dec" "$tmp"
+		else
+			rm -f "$tmp" "$tmp.dec"
+			echo "订阅内容里没有 tsubasa:// 链接（明文或 base64 均未识别）。"
+			return 1
+		fi
+	fi
+	import_links_from "$tmp" subscription
+	rc=$?
+	rm -f "$tmp"
+	if [ $rc -eq 0 ]; then
+		uci set "yamabiko.main.subscription_url=$url"
+		uci set "yamabiko.main.subscription_updated=$(date '+%F %T')"
+		uci commit yamabiko
+	fi
+	return $rc
+}
+
+# Refresh using the stored subscription URL (never echoed: it may
+# contain a token; the page only sees the masked host + time).
+cmd_import_sub_saved() {
+	url="$(uci -q get yamabiko.main.subscription_url 2>/dev/null)"
+	[ -n "$url" ] || { echo "还没有保存的订阅地址，先填一次订阅地址并拉取。"; return 1; }
+	cmd_import_sub "$url"
+}
+
+cmd_socks_key_new() {
+	name="$1"
+	case "$name" in ''|*[!A-Za-z0-9_-]*) echo "设备名只能用字母、数字、-、_"; return 1 ;; esac
+	path="$(uci -q get yamabiko.main.yamabiko_path 2>/dev/null)"; path="${path:-$YAMABIKO}"
+	[ -x "$path" ] || { echo "核心未安装"; return 1; }
+	# Generate on a throwaway config; store the key in UCI so it
+	# survives config regeneration. Shown once, here only.
+	tmp="$(mktemp -d /tmp/yamabiko-key.XXXXXX)" || return 1
+	cat > "$tmp/cfg.toml" <<EOF
+exits = ["main=127.0.0.1:1"]
+socks-listen = "127.0.0.1:1080"
+[streams]
+tcp = true
+EOF
+	out="$(TSUBASA_PASSWORD=dummy "$path" -config "$tmp/cfg.toml" -new-key "$name" 2>&1)"
+	key="$(printf '%s' "$out" | grep -o 'yb_[A-Za-z0-9]*' | head -n 1)"
+	rm -rf "$tmp"
+	[ -n "$key" ] || { echo "生成密钥失败：$out"; return 1; }
+	# Replace an existing key of the same name.
+	for sec in $(uci -q show yamabiko 2>/dev/null | sed -n 's/^yamabiko\.\([^.=]*\)=sockskey$/\1/p'); do
+		[ "$(uci -q get "yamabiko.$sec.name" 2>/dev/null)" = "$name" ] && uci -q delete "yamabiko.$sec"
+	done
+	sec="$(uci add yamabiko sockskey)" || return 1
+	uci set "yamabiko.$sec.name=$name"
+	uci set "yamabiko.$sec.key=$key"
+	uci commit yamabiko
+	echo "已为「$name」生成 SOCKS 密钥（只显示这一次，列表里掩码）："
+	echo "$key"
+	echo "把它当代理密码（用户名任意）。保存并应用后生效；删掉列表里这一行即吊销。"
+}
+
+# --- status+panel combined (one rpcd exec for the poll) ---
+cmd_status_panel() {
+	cmd_status
+	echo "---panel---"
+	cmd_panel
+}
+
+# --- traffic history (per-day totals, last N days) ---
+cmd_stats_history() {
+	days="${1:-30}"
+	case "$days" in 7|30|90) ;; *) days=30 ;; esac
+	agg="$(mktemp /tmp/yamabiko-hist.XXXXXX)" || return 1
+	if [ -f "$STATS_FILE" ]; then
+		awk -F'|' '$3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ {rx[$1]+=$3; tx[$1]+=$4}
+			END {for (d in rx) print d "\t" rx[d] "\t" tx[d]}' \
+			"$STATS_FILE" > "$agg"
+	fi
+	# Pending (not yet flushed) deltas count toward their day.
+	if [ -f "$STATS_STATE" ]; then
+		pend_rx=0; pend_tx=0; pend_date=""
+		while IFS='=' read -r k v; do
+			case "$v" in \'*\') v="${v#\'}"; v="${v%\'}" ;; esac
+			case "$k" in
+				pend_rx) case "$v" in ''|*[!0-9]*) ;; *) pend_rx="$v" ;; esac ;;
+				pend_tx) case "$v" in ''|*[!0-9]*) ;; *) pend_tx="$v" ;; esac ;;
+				pend_date) pend_date="$v" ;;
+			esac
+		done < "$STATS_STATE"
+		if [ -n "$pend_date" ] && { [ "$pend_rx" -gt 0 ] || [ "$pend_tx" -gt 0 ]; }; then
+			awk -F'\t' -v d="$pend_date" -v r="$pend_rx" -v t="$pend_tx" \
+				'BEGIN {OFS="\t"} $1 == d {$2+=r; $3+=t; found=1} {print}
+				 END {if (!found) print d, r, t}' "$agg" > "$agg.2" && mv "$agg.2" "$agg"
+		fi
+	fi
+	now="$(date +%s)"
+	i=$((days - 1))
+	while [ "$i" -ge 0 ]; do
+		d="$(date -d "@$((now - i * 86400))" +%F 2>/dev/null)"
+		if [ -z "$d" ]; then
+			# date without @epoch support: emit data days only.
+			sort "$agg" | tail -n "$days"
+			rm -f "$agg"
+			return 0
+		fi
+		line="$(awk -F'\t' -v d="$d" '$1 == d {print; exit}' "$agg")"
+		if [ -n "$line" ]; then echo "$line"; else printf '%s\t0\t0\n' "$d"; fi
+		i=$((i - 1))
+	done
+	rm -f "$agg"
+}
+
+# --- server management: sort / batch delete / single link ---
+cmd_server_sort() {
+	# Sort server sections by name. Implemented as delete+re-add in
+	# sorted order (known options preserved) instead of uci reorder,
+	# whose index base differs across uci versions.
+	tmpd="$(mktemp -d /tmp/yamabiko-sort.XXXXXX)" || return 1
+	: > "$tmpd/order"
+	for sec in $(server_sections); do
+		name="$(uci -q get "yamabiko.$sec.name" 2>/dev/null)"
+		printf '%s\t%s\n' "$name" "$sec" >> "$tmpd/order"
+	done
+	count="$(wc -l < "$tmpd/order")"
+	if [ "$count" -lt 2 ]; then
+		rm -rf "$tmpd"; echo "服务器少于 2 台，无需排序。"; return 0
+	fi
+	sort -t "$(printf '\t')" -k1,1 "$tmpd/order" > "$tmpd/sorted"
+	i=0
+	while IFS="$(printf '\t')" read -r name sec; do
+		i=$((i + 1))
+		for opt in name address password source transport obfs look look_name; do
+			uci -q get "yamabiko.$sec.$opt" > "$tmpd/$i.$opt" 2>/dev/null || : > "$tmpd/$i.$opt"
+		done
+	done < "$tmpd/sorted"
+	for sec in $(server_sections); do uci -q delete "yamabiko.$sec"; done
+	i=0
+	while IFS="$(printf '\t')" read -r name sec; do
+		i=$((i + 1))
+		newsec="$(uci add yamabiko server)" || { rm -rf "$tmpd"; echo "排序失败，服务器列表可能不完整，请从配置备份恢复。"; return 1; }
+		for opt in name address password source transport obfs look look_name; do
+			val="$(cat "$tmpd/$i.$opt")"
+			[ -n "$val" ] && uci set "yamabiko.$newsec.$opt=$val"
+		done
+	done < "$tmpd/sorted"
+	uci commit yamabiko
+	rm -rf "$tmpd"
+	echo "已按名称排序 $count 台服务器（当前服务器不变，保存并应用后核心节点顺序同步）。"
+}
+
+cmd_server_batch_delete() {
+	[ $# -gt 0 ] || { echo "用法：server-batch-delete <名称>..."; return 1; }
+	cur="$(uci -q get yamabiko.main.current 2>/dev/null)"
+	deleted=0; cur_deleted=0
+	for sec in $(server_sections); do
+		name="$(uci -q get "yamabiko.$sec.name" 2>/dev/null)"
+		for target in "$@"; do
+			if [ "$name" = "$target" ]; then
+				uci -q delete "yamabiko.$sec"
+				deleted=$((deleted + 1))
+				[ "$name" = "$cur" ] && cur_deleted=1
+				break
+			fi
+		done
+	done
+	if [ "$deleted" -eq 0 ]; then
+		echo "没有匹配的服务器，未删除。"
+		return 1
+	fi
+	if [ "$cur_deleted" = "1" ]; then
+		new_cur=""
+		for sec in $(server_sections); do
+			new_cur="$(uci -q get "yamabiko.$sec.name" 2>/dev/null)"
+			[ -n "$new_cur" ] && break
+		done
+		uci set "yamabiko.main.current=$new_cur"
+	fi
+	uci commit yamabiko
+	if [ "$cur_deleted" = "1" ]; then
+		echo "已删除 $deleted 台服务器；当前服务器被删，已改用「${new_cur:-无}」。保存并应用后生效。"
+	else
+		echo "已删除 $deleted 台服务器。保存并应用后生效。"
+	fi
+}
+
+cmd_export_link() {
+	# Single-server tsubasa:// link (contains password: only on
+	# this explicit action, never in status/diag output).
+	name="$1"
+	[ -n "$name" ] || { echo "用法：export-link <服务器名称>"; return 1; }
+	for sec in $(server_sections); do
+		if [ "$(uci -q get "yamabiko.$sec.name" 2>/dev/null)" = "$name" ]; then
+			server_link "$sec" && return 0
+			echo "error: 「$name」缺少地址或密码，无法导出链接。"
+			return 1
+		fi
+	done
+	echo "error: 没有名为「$name」的服务器"
+	return 1
+}
+
 cmd_log() {
 	logread 2>/dev/null | grep -i yamabiko | tail -n 100
 }
 
-cmd_update() {
-	version="${1:-$DEFAULT_VERSION}"
-	case "$version" in *[!0-9.]*|'')
-		echo "版本号不合法：$version"; return 1 ;;
-	esac
-	case "$(uname -m)" in
-		x86_64|amd64) arch="amd64" ;;
-		aarch64|arm64) arch="arm64" ;;
-		*)
-			echo "没有适用于 $(uname -m) 的官方预编译 yamabiko（只有 x86_64 / aarch64）。"
-			return 1
-			;;
-	esac
-	name="yamabiko-${version}-linux-${arch}"
-	base="https://github.com/AFK-in-RL/yamabiko/releases/download/v${version}"
-	tmp="$(mktemp -d /tmp/yamabiko.XXXXXX)" || return 1
-	trap 'rm -rf "$tmp"' EXIT INT TERM
-
-	echo "下载 $name.tar.gz ..."
-	curl -L --fail --connect-timeout 15 --max-time 300 -o "$tmp/$name.tar.gz" "$base/$name.tar.gz" || {
-		echo "下载失败：$base/$name.tar.gz（检查路由器能否访问 GitHub，或手动上传到 $YAMABIKO）"
-		return 1
-	}
-	curl -L --fail --connect-timeout 15 --max-time 300 -o "$tmp/SHA256SUMS" "$base/SHA256SUMS-${version}" || {
-		echo "下载校验文件失败，已中止安装。"
-		return 1
-	}
-	expected="$(awk -v n="$name.tar.gz" '$2 == n || $2 == "*"n {print $1}' "$tmp/SHA256SUMS")"
-	actual="$(sha256sum "$tmp/$name.tar.gz" | awk '{print $1}')"
-	if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
-		echo "SHA256 校验不通过，已中止安装。expected=$expected actual=$actual"
-		return 1
-	fi
-	echo "SHA256 校验通过。"
-	tar -xzf "$tmp/$name.tar.gz" -C "$tmp" || return 1
-	[ -f "$tmp/$name/yamabiko" ] || { echo "压缩包里没有 yamabiko"; return 1; }
-	install -m 0755 "$tmp/$name/yamabiko" "$YAMABIKO.new" || return 1
-	mv "$YAMABIKO.new" "$YAMABIKO"
-	echo "yamabiko 已安装到 $YAMABIKO：$(yamabiko_version)"
-	if pidof yamabiko >/dev/null 2>&1; then
-		echo "服务正在运行，重启后使用新版：/etc/init.d/yamabiko restart"
-	fi
-}
-
 case "$1" in
 	status) cmd_status ;;
+	status-panel) cmd_status_panel ;;
+	stats-history) shift; cmd_stats_history "$@" ;;
+	server-sort) cmd_server_sort ;;
+	server-batch-delete) shift; cmd_server_batch_delete "$@" ;;
+	export-link) shift; cmd_export_link "$@" ;;
+	panel) cmd_panel ;;
+	flows) cmd_flows ;;
+	connections) cmd_connections ;;
+	names) cmd_names ;;
+	mesh) cmd_mesh ;;
+	mesh-new) cmd_mesh_new ;;
+	mesh-leave) cmd_mesh_leave ;;
+	mesh-join) shift; cmd_mesh_join "$@" ;;
+	route-try) shift; cmd_route_try "$@" ;;
+	import-links) shift; cmd_import_links "$@" ;;
+	import-sub) shift; cmd_import_sub "$@" ;;
+	import-sub-saved) cmd_import_sub_saved ;;
+	socks-key-new) shift; cmd_socks_key_new "$@" ;;
 	diag) cmd_diag ;;
 	speedtest) cmd_speedtest ;;
 	ipv6-block) cmd_ipv6_block ;;
@@ -453,12 +1004,20 @@ case "$1" in
 	import) shift; cmd_import "$@" ;;
 	log) cmd_log ;;
 	version) yamabiko_version ;;
-	update) shift; cmd_update "$@" ;;
+	set-enabled)
+		case "$2" in
+			0|1) ;;
+			*) echo "usage: $0 set-enabled {0|1}" >&2; exit 1 ;;
+		esac
+		uci set "yamabiko.main.enabled=$2" && uci commit yamabiko || exit 1
+		if [ "$2" = 1 ]; then "$INIT_SCRIPT" restart; else "$INIT_SCRIPT" stop; fi
+		echo "enabled=$2"
+		;;
 	start|stop|restart|enable|disable|reload)
-		/etc/init.d/yamabiko "$1"
+		"$INIT_SCRIPT" "$1"
 		;;
 	*)
-		echo "usage: $0 {status|diag|speedtest|ipv6-block|switch <name>|export|import|log|version|update [version]|start|stop|restart|enable|disable|reload}" >&2
+		echo "usage: $0 {status|status-panel|stats-history [7|30|90]|server-sort|server-batch-delete <name>...|export-link <name>|panel|flows|connections|names|mesh|mesh-new|mesh-leave|mesh-join|route-try <domain>|import-links|import-sub <url>|import-sub-saved|socks-key-new <name>|diag|speedtest|ipv6-block|switch <name>|export|import|log|version|start|stop|restart|enable|disable|reload}" >&2
 		exit 1
 		;;
 esac

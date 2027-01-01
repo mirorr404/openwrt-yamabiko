@@ -1,0 +1,625 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Shared helpers for luci-app-yamabiko r22 (sourced by init script
+# and yamabiko-ctl; not executed directly). Based on the r16 formal
+# release plus: link/subscription import, core nodes/active
+# automatic failover (no manual hot switch), panel status/flows/
+# names, rule table (no app/tree/lua), Lanes, Machines, and a
+# standalone SOCKS mode. r21 adds (from the r18 line, selectively):
+# concurrent speedtest support, status+panel combined poll, traffic
+# history chart + 90-day stats expiry, server sort/batch-delete/
+# single-link export, and LuCI tabs with the server list up front.
+# r22 adds the r17 line's DNS settings (tunnel / domestic / probe
+# resolver lists; validation tightened to what core 314.03 accepts).
+# Still no manual hot switch, one-click update, hot settings, ACL
+# split, Kill Switch, encrypted backup or config history.
+# UCI (/etc/config/yamabiko, mode 600) is the source of truth; the
+# generated core config /var/etc/yamabiko/yamabiko.toml (mode 600,
+# tmpfs) is derived from it by gen_config below. In TUN mode every
+# server becomes a core node (tsubasa:// link) with `active` set to
+# the current server, which is what gives the core automatic
+# failover when the current exit stops answering. That means node
+# passwords live in the generated file (as in a panel-written
+# config); it is tmpfs-only and mode 600. Changing the current
+# server still goes through save + service restart (r16 way).
+# In SOCKS mode the core only supports exits/server (nodes are
+# rejected by 314.03: "socks-listen needs exits/server"), so a
+# single exit is generated and the password stays in the
+# environment; SOCKS therefore has no multi-node failover, no
+# Lanes and no LAN gateway, and TUN cannot listen on SOCKS too.
+
+YAMABIKO_CFG_DIR="${YAMABIKO_CFG_DIR:-/var/etc/yamabiko}"
+YAMABIKO_CFG="$YAMABIKO_CFG_DIR/yamabiko.toml"
+YAMABIKO_SOCK="$YAMABIKO_CFG_DIR/yamabiko.sock"
+# Last start failure, written by the init script and shown in LuCI
+# status / log view. Without it an enabled-but-not-running service
+# (e.g. core package installed after the LuCI package, or a config
+# error before procd ever spawned anything) shows a bare
+# "启动失败" with an empty log, because nothing was ever logged
+# recently enough to still be in the log ring.
+YAMABIKO_LAST_ERROR="${YAMABIKO_LAST_ERROR:-/tmp/yamabiko-last-error}"
+record_start_error() {
+	# $1 = one-line reason (no passwords/addresses: GEN_ERROR and
+	# core -check output are already address-free by construction).
+	printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" "$1" \
+		> "$YAMABIKO_LAST_ERROR" 2>/dev/null
+	chmod 600 "$YAMABIKO_LAST_ERROR" 2>/dev/null
+}
+clear_start_error() { rm -f "$YAMABIKO_LAST_ERROR" 2>/dev/null; }
+last_start_error() {
+	[ -f "$YAMABIKO_LAST_ERROR" ] || return 0
+	head -n 1 "$YAMABIKO_LAST_ERROR" 2>/dev/null | cut -c1-300
+}
+
+# YAMABIKO_UCI_DIR points uci at a candidate config directory
+# (used by the local test harness with a fake UCI).
+uci_cmd() {
+	if [ -n "${YAMABIKO_UCI_DIR:-}" ]; then
+		uci -c "$YAMABIKO_UCI_DIR" "$@"
+	else
+		uci "$@"
+	fi
+}
+uci_get() { uci_cmd -q get "yamabiko.$1" 2>/dev/null; }
+uci_show() { uci_cmd -q show yamabiko 2>/dev/null; }
+
+# Exact-line membership in a newline-separated list ($1=list $2=value).
+# grep -F so names with glob/regex characters (Chinese, spaces, *,
+# brackets) compare literally.
+list_has() { printf '%s\n' "$1" | grep -Fxq -- "$2"; }
+
+# Traffic-stats file is pipe-delimited (date|server|rx|tx). Encode
+# % and | in the server name so a legacy name containing them cannot
+# corrupt a line; names without them (the normal case, incl.
+# Chinese/-/space) are stored unchanged and old files still match.
+stats_encode() {
+	printf '%s' "$1" | sed -e 's/%/%25/g' -e 's/|/%7C/g'
+}
+stats_decode() {
+	printf '%s' "$1" | sed -e 's/%7C/|/g' -e 's/%7c/|/g' -e 's/%25/%/g'
+}
+
+# IPv4 / IPv4-CIDR / IPv6 / IPv6-CIDR validation for list options.
+# Invalid entries are a hard config error (see gen_config), never
+# silently dropped: a typo in allow/no-key/direct must not quietly
+# widen or narrow who may use the proxy.
+valid_ipv4() {
+	case "$1" in *[!0-9.]*|'') return 1 ;; esac
+	_oldifs="$IFS"; IFS='.'
+	set -- $1
+	IFS="$_oldifs"
+	[ $# -eq 4 ] || return 1
+	for _o in "$@"; do
+		case "$_o" in ''|*[!0-9]*) return 1 ;; esac
+		[ "$_o" -le 255 ] 2>/dev/null || return 1
+	done
+	return 0
+}
+valid_ip_cidr() {
+	# $1 value, $2 = cidr-required (1) or bare IP allowed (0)
+	_ip="${1%/*}"; _pfx=""
+	case "$1" in */*) _pfx="${1##*/}" ;; *) [ "$2" = "1" ] && return 1 ;; esac
+	case "$_ip" in
+		*:*)
+			case "$_ip" in *[!0-9a-fA-F:.]*|*:::*) return 1 ;; esac
+			_max=128
+			;;
+		*)
+			valid_ipv4 "$_ip" || return 1
+			_max=32
+			;;
+	esac
+	if [ -n "$_pfx" ]; then
+		case "$_pfx" in ''|*[!0-9]*) return 1 ;; esac
+		[ "$_pfx" -le "$_max" ] 2>/dev/null || return 1
+	fi
+	return 0
+}
+# DNS resolver entry for the domestic/probe lists: an IPv4 address,
+# or an https:// DoH URL whose host is an IPv4 address (optional
+# :port and /path?query). Core 314.03 rejects IPv6, CIDR and
+# hostname DoH hosts there ("resolvers are asked over IPv4"; a name
+# could only be looked up outside the tunnel), so reject them here
+# with a clear GEN_ERROR instead of letting core -check fail the
+# start. The r17 line accepted those forms; r22 tightens to core.
+valid_dns_entry() {
+	case "$1" in
+		https://*)
+			_rest="${1#https://}"
+			case "$_rest" in
+				''|*[!A-Za-z0-9.:/_~%\&=+?-]*) return 1 ;;
+			esac
+			_hostport="${_rest%%/*}"; _hostport="${_hostport%%\?*}"
+			_host="${_hostport%%:*}"
+			valid_ipv4 "$_host" || return 1
+			case "$_hostport" in
+				*:*)
+					_port="${_hostport##*:}"
+					case "$_port" in ''|*[!0-9]*) return 1 ;; esac
+					[ "$_port" -ge 1 ] && [ "$_port" -le 65535 ] 2>/dev/null || return 1
+					;;
+			esac
+			return 0
+			;;
+		*) valid_ipv4 "$1" ;;
+	esac
+}
+
+# Escape a value for a TOML basic string. UCI values are user input;
+# without this a quote/backslash/control char could break out of the
+# string and inject arbitrary TOML keys.
+toml_escape() {
+	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\000-\037'
+}
+
+# Percent-encode characters that would break a tsubasa:// link.
+link_escape() {
+	printf '%s' "$1" | sed -e 's/%/%25/g' -e 's/@/%40/g' -e 's/:/%3A/g' -e "s/'/%27/g" -e 's/|/%7C/g' \
+		-e 's|/|%2F|g' -e 's/?/%3F/g' -e 's/#/%23/g' -e 's/&/%26/g' \
+		-e 's/=/%3D/g' -e 's/+/%2B/g' -e 's/ /%20/g' | tr -d '\000-\037'
+}
+
+url_escape() {
+	printf '%s' "$1" | sed -e 's/%/%25/g' -e 's/ /%20/g' -e 's/&/%26/g' \
+		-e 's/=/%3D/g' -e 's/?/%3F/g' -e 's/#/%23/g' -e 's/+/%2B/g' \
+		-e 's|/|%2F|g'
+}
+
+# Percent-decode ($1). Invalid % sequences are left as-is; control
+# characters are stripped by the caller where needed.
+pct_decode() {
+	_s="$1"; _out=""
+	while [ -n "$_s" ]; do
+		case "$_s" in
+			%[0-9A-Fa-f][0-9A-Fa-f]*)
+				_hex="$(printf '%s' "$_s" | cut -c2-3)"
+				_out="$_out$(printf "\\$(printf '%03o' "0x$_hex")")"
+				_s="$(printf '%s' "$_s" | cut -c4-)"
+				;;
+			*)
+				_out="$_out$(printf '%s' "$_s" | cut -c1)"
+				_s="$(printf '%s' "$_s" | cut -c2-)"
+				;;
+		esac
+	done
+	printf '%s' "$_out"
+}
+
+server_sections() {
+	uci_show | sed -n 's/^yamabiko\.\([^.=]*\)=server$/\1/p'
+}
+
+# --- firewall helpers (r6-style: plugin adds NO forwarding rules,
+# core netcfg/iptables handles LAN forwarding; only the IPv6 leak
+# block chain YAMABIKO6 via ip6tables, plus legacy cleanup) ---
+legacy_nft_cleanup() {
+	command -v nft >/dev/null 2>&1 && nft delete table inet "$1" 2>/dev/null
+	return 0
+}
+
+iptables_forward_cleanup() {
+	legacy_nft_cleanup yamabiko
+	if command -v iptables >/dev/null 2>&1; then
+		while iptables -w -C FORWARD -j YAMABIKO 2>/dev/null; do
+			iptables -w -D FORWARD -j YAMABIKO 2>/dev/null || break
+		done
+		iptables -w -F YAMABIKO 2>/dev/null
+		iptables -w -X YAMABIKO 2>/dev/null
+		while iptables -t nat -w -C POSTROUTING -j YAMABIKO 2>/dev/null; do
+			iptables -t nat -w -D POSTROUTING -j YAMABIKO 2>/dev/null || break
+		done
+		iptables -t nat -w -F YAMABIKO 2>/dev/null
+		iptables -t nat -w -X YAMABIKO 2>/dev/null
+	fi
+	return 0
+}
+
+ipv6_block_cleanup() {
+	legacy_nft_cleanup yamabiko_ipv6
+	if command -v ip6tables >/dev/null 2>&1; then
+		while ip6tables -w -C FORWARD -j YAMABIKO6 2>/dev/null; do
+			ip6tables -w -D FORWARD -j YAMABIKO6 2>/dev/null || break
+		done
+		ip6tables -w -F YAMABIKO6 2>/dev/null
+		ip6tables -w -X YAMABIKO6 2>/dev/null
+	fi
+	return 0
+}
+
+ipv6_block_apply() {
+	# $1 = tun name; idempotent (cleanup first).
+	ipv6_block_cleanup
+	command -v ip6tables >/dev/null 2>&1 || {
+		logger -t yamabiko "IPv6 leak block failed: ip6tables unavailable; LAN IPv6 may leak (install iptables-nft)"
+		return 1
+	}
+	if ip6tables -w -N YAMABIKO6 2>/dev/null && \
+	   ip6tables -w -A YAMABIKO6 -o "$1" -j ACCEPT 2>/dev/null && \
+	   ip6tables -w -A YAMABIKO6 -d fe80::/10 -j ACCEPT 2>/dev/null && \
+	   ip6tables -w -A YAMABIKO6 -d fc00::/7 -j ACCEPT 2>/dev/null && \
+	   ip6tables -w -A YAMABIKO6 -d ff00::/8 -j ACCEPT 2>/dev/null && \
+	   { ip6tables -w -A YAMABIKO6 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || \
+	     ip6tables -w -A YAMABIKO6 -j DROP 2>/dev/null; } && \
+	   ip6tables -w -I FORWARD 1 -j YAMABIKO6 2>/dev/null; then
+		logger -t yamabiko "IPv6 leak block on (ip6tables YAMABIKO6): LAN IPv6 forwarding rejected except via $1"
+		return 0
+	fi
+	ipv6_block_cleanup
+	logger -t yamabiko "IPv6 leak block failed: ip6tables rules rejected; LAN IPv6 may leak"
+	return 1
+}
+
+# Sync the IPv6 block chain with UCI (used on start; SOCKS mode
+# has no TUN forwarding, so the chain is cleaned up there).
+ipv6_sync() {
+	_mode="$(uci_get main.ipv6_mode)"; _tun="$(uci_get main.tun_name)"
+	[ -n "$_tun" ] || _tun="yama0"
+	if [ "$_mode" = "block" ] && [ "$(uci_get main.mode)" != "socks" ]; then
+		ipv6_block_apply "$_tun"
+	else
+		ipv6_block_cleanup
+	fi
+}
+
+# --- config generation ---
+# gen_config OUTFILE
+# Sets GEN_MODE, GEN_CHOSEN_NAME, GEN_CHOSEN_ADDR, GEN_PASSWORD.
+# Returns 1 and sets GEN_ERROR when no usable server exists.
+gen_config() {
+	_out="$1"
+	GEN_ERROR=""; GEN_MODE="tun"; GEN_CHOSEN_NAME=""; GEN_CHOSEN_ADDR=""; GEN_PASSWORD=""
+	_mode="$(uci_get main.mode)"; [ "$_mode" = "socks" ] && GEN_MODE="socks"
+	_current="$(uci_get main.current)"
+	_domestic="$(uci_get main.domestic)"; [ -n "$_domestic" ] || _domestic="cn"
+	case "$_domestic" in cn|none) ;; *) _domestic="cn" ;; esac
+	_tun_name="$(uci_get main.tun_name)"; [ -n "$_tun_name" ] || _tun_name="yama0"
+	case "$_tun_name" in *[!A-Za-z0-9_.-]*|'') _tun_name="yama0" ;; esac
+	_tun_addr="$(uci_get main.tun_addr)"; [ -n "$_tun_addr" ] || _tun_addr="10.9.0.2/24"
+	case "$_tun_addr" in *[!0-9./]*|'') _tun_addr="10.9.0.2/24" ;; esac
+	_paths="$(uci_get main.paths)"; [ -n "$_paths" ] || _paths="4"
+	case "$_paths" in ''|*[!0-9]*) _paths=4 ;; esac
+	[ "$_paths" -ge 1 ] 2>/dev/null && [ "$_paths" -le 64 ] || _paths=4
+	_transport="$(uci_get main.transport)"; [ -n "$_transport" ] || _transport="udp"
+	case "$_transport" in udp|auto|faketcp) ;; *) _transport="udp" ;; esac
+	_ytransport="$_transport"; [ "$_transport" = "auto" ] && _ytransport="faketcp-auto"
+	_fec="$(uci_get main.fec)"; [ "$_fec" = "0" ] && _yfec="false" || _yfec="true"
+	_obfs="$(uci_get main.obfs)"; [ "$_obfs" = "0" ] && _yobfs="false" || _yobfs="true"
+	_look="$(uci_get main.look)"; case "$_look" in ''|quic) ;; *) _look="" ;; esac
+	# Core rejects look+obfs together ("the QUIC look takes the
+	# obfuscation's place"); look wins globally, per-node query too.
+	[ -n "$_look" ] && _yobfs="false"
+	_look_name="$(uci_get main.look_name)"
+	_gateway="$(uci_get main.lan_gateway)"; [ "$_gateway" = "0" ] && _ygateway="false" || _ygateway="true"
+	_verbose="$(uci_get main.verbose)"; [ "$_verbose" = "1" ] && _yverbose="true" || _yverbose="false"
+	_socks_listen="$(uci_get main.socks_listen)"; [ -n "$_socks_listen" ] || _socks_listen="127.0.0.1:1080"
+	if [ "$GEN_MODE" = "socks" ]; then
+		_sl_host=""; _sl_port=""
+		case "$_socks_listen" in
+			'['*']':*) _sl_host="${_socks_listen#\[}"; _sl_host="${_sl_host%%\]*}"; _sl_port="${_socks_listen##*\]:}" ;;
+			*:*) _sl_host="${_socks_listen%:*}"; _sl_port="${_socks_listen##*:}" ;;
+		esac
+		if [ -z "$_sl_host" ] || ! valid_ip_cidr "$_sl_host" 0 || \
+		   [ -z "$_sl_port" ] || [ "$_sl_port" -lt 1 ] 2>/dev/null || [ "$_sl_port" -gt 65535 ] 2>/dev/null; then
+			GEN_ERROR="SOCKS 监听地址不合法：$_socks_listen（应为 IP:端口，如 127.0.0.1:1080）"
+			return 1
+		fi
+		case "$_sl_port" in *[!0-9]*) GEN_ERROR="SOCKS 监听端口不合法：$_socks_listen"; return 1 ;; esac
+	fi
+
+	# Collect servers; chosen = current by NAME, else first usable.
+	_nodes=""; _first_name=""; _first_addr=""; _first_pass=""
+	_lane_names=""; _server_names=""
+	for _sec in $(server_sections); do
+		_addr="$(uci_get "$_sec.address")"
+		_name="$(uci_get "$_sec.name")"
+		_pass="$(uci_get "$_sec.password")"
+		if [ -n "$_name" ]; then
+			if list_has "$_server_names" "$_name"; then
+				GEN_ERROR="服务器名称重复：「$_name」。当前服务器按名称选择，重名会选错，请改名后再启动。"
+				return 1
+			fi
+			_server_names="${_server_names:+$_server_names
+}$_name"
+		fi
+		[ -n "$_addr" ] && [ -n "$_name" ] && [ -n "$_pass" ] || continue
+		case "$_addr" in *[[:space:]\"]*) continue ;; esac
+		if [ -z "$_first_name" ]; then
+			_first_name="$_name"; _first_addr="$_addr"; _first_pass="$_pass"
+		fi
+		if [ -z "$GEN_CHOSEN_NAME" ] && [ "$_name" = "$_current" ]; then
+			GEN_CHOSEN_NAME="$_name"; GEN_CHOSEN_ADDR="$_addr"; GEN_PASSWORD="$_pass"
+		fi
+		# Per-server overrides (from link import) fall back to global.
+		_stransport="$(uci_get "$_sec.transport")"
+		case "$_stransport" in udp|faketcp|faketcp-auto) ;; auto) _stransport="faketcp-auto" ;; *) _stransport="$_ytransport" ;; esac
+		_sobfs="$(uci_get "$_sec.obfs")"; [ -n "$_sobfs" ] || _sobfs="$_obfs"
+		_slook="$(uci_get "$_sec.look")"; [ -n "$_slook" ] || _slook="$_look"
+		case "$_slook" in ''|quic) ;; *) _slook="" ;; esac
+		# look=quic only works on udp / faketcp-auto transports.
+		[ "$_stransport" = "faketcp" ] && _slook=""
+		_slook_name="$(uci_get "$_sec.look_name")"; [ -n "$_slook_name" ] || _slook_name="$_look_name"
+		_query=""
+		if [ "$_slook" = "quic" ]; then
+			_query="look=quic"
+			[ -n "$_slook_name" ] && _query="$_query&sni=$(link_escape "$_slook_name")"
+		elif [ "$_sobfs" != "0" ]; then
+			_query="obfs=tls"
+		fi
+		[ "$_stransport" != "udp" ] && _query="${_query:+$_query&}transport=$_stransport"
+		_link="tsubasa://$(link_escape "$_pass")@$_addr"
+		[ -n "$_query" ] && _link="$_link?$_query"
+		_link="$_link#$(link_escape "$_name")"
+		_nodes="${_nodes:+$_nodes, }\"$(toml_escape "$_link")\""
+	done
+	if [ -z "$GEN_CHOSEN_NAME" ]; then
+		GEN_CHOSEN_NAME="$_first_name"; GEN_CHOSEN_ADDR="$_first_addr"; GEN_PASSWORD="$_first_pass"
+	fi
+	if [ -z "$GEN_CHOSEN_NAME" ] || [ -z "$_nodes" ]; then
+		GEN_ERROR="no usable server in the list; add one in LuCI (Services > Yamabiko > 服务器列表)"
+		return 1
+	fi
+
+	# DNS lists (r17 fields): tunnel DNS is IPv4-only in the core;
+	# domestic/probe also take https://<IPv4> DoH. Empty tunnel list
+	# keeps the r16/r21 default; empty domestic/probe omits the
+	# [names] keys so the core default applies. Invalid entries are
+	# a hard error, never silently dropped.
+	_dns_list=""
+	for _v in $(uci_get main.dns); do
+		valid_ipv4 "$_v" || { GEN_ERROR="隧道 DNS 填错：「$_v」（核心要求 IPv4 地址，如 1.1.1.1；DoH 地址请填到国内/探测 DNS），已阻止启动，请修正后重试。"; return 1; }
+		_dns_list="${_dns_list:+$_dns_list, }\"$(toml_escape "$_v")\""
+	done
+	[ -n "$_dns_list" ] || _dns_list='"1.1.1.1", "8.8.8.8"'
+	_names_domestic=""; _names_probe=""
+	for _v in $(uci_get main.names_domestic); do
+		valid_dns_entry "$_v" || { GEN_ERROR="国内 DNS 填错：「$_v」（应为 IPv4 地址，或 https://IP/dns-query 形式的 DoH，主机不能填域名/IPv6），已阻止启动，请修正后重试。"; return 1; }
+		_names_domestic="${_names_domestic:+$_names_domestic, }\"$(toml_escape "$_v")\""
+	done
+	for _v in $(uci_get main.names_probe); do
+		valid_dns_entry "$_v" || { GEN_ERROR="探测 DNS 填错：「$_v」（应为 IPv4 地址，或 https://IP/dns-query 形式的 DoH，主机不能填域名/IPv6），已阻止启动，请修正后重试。"; return 1; }
+		_names_probe="${_names_probe:+$_names_probe, }\"$(toml_escape "$_v")\""
+	done
+	# Private direct ranges stay fixed (r16/r21 behaviour).
+	_direct_list='"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"'
+	# Lanes first: rule ways may name a lane (or a server).
+	_lanes=""; _lane_name_list=""
+	for _sec in $(uci_show | sed -n 's/^yamabiko\.\([^.=]*\)=lane$/\1/p'); do
+		_lname="$(uci_get "$_sec.name")"; _lnode="$(uci_get "$_sec.node")"
+		case "$_lname" in
+			''|*[!A-Za-z0-9_-]*)
+				GEN_ERROR="Lane 名称不合法：「$_lname」（只能用字母、数字、-、_），已阻止启动。"
+				return 1 ;;
+		esac
+		if list_has "$_lane_name_list" "$_lname"; then
+			GEN_ERROR="Lane 名称重复：「$_lname」，请改名后再启动。"
+			return 1
+		fi
+		_lane_name_list="${_lane_name_list:+$_lane_name_list
+}$_lname"
+		if [ -z "$_lnode" ] || ! list_has "$_server_names" "$_lnode"; then
+			GEN_ERROR="Lane「$_lname」指向不存在的服务器：「$_lnode」。请在 Lanes 里重新选择服务器（服务器改名后也要重选）。"
+			return 1
+		fi
+		_lanes="$_lanes$_lname = \"$(toml_escape "$_lnode")\"
+"
+		_lane_names="$_lane_names $_lname"
+	done
+	_rules_list=""
+	for _v in $(uci_get main.rules); do
+		_kind="${_v%%,*}"; _way="${_v##*,}"
+		# Panel rule kinds except program ones (app/tree/lua are
+		# desktop-only and deliberately not offered on OpenWrt).
+		case "$_kind" in
+			suffix|domain|keyword|list|geosite|cidr|country|port|tcp|udp|device) ;;
+			*) GEN_ERROR="分流规则类型不合法：「$_v」（类型应为 suffix/domain/keyword/list/geosite/cidr/country/port/tcp/udp/device），已阻止启动。"; return 1 ;;
+		esac
+		# ask is only valid for who-connects kinds (core rule).
+		if [ "$_way" = "ask" ]; then
+			case "$_kind" in
+				device|port|tcp|udp) ;;
+				*) GEN_ERROR="分流规则 ask 只适用于 device/port/tcp/udp：「$_v」，已阻止启动。"; return 1 ;;
+			esac
+		fi
+		case "$_way" in direct|proxy|block|ask) ;;
+			*)
+				_ok=0
+				for _ln in $_lane_names; do [ "$_way" = "$_ln" ] && _ok=1; done
+				# A server name as way pins that exit.
+				for _sec in $(server_sections); do
+					[ "$(uci_get "$_sec.name")" = "$_way" ] && _ok=1
+				done
+				if [ "$_ok" != "1" ]; then
+					GEN_ERROR="分流规则去向不存在：「$_v」（去向应为 direct/proxy/block/ask 或已有 Lanes/服务器名），已阻止启动。"
+					return 1
+				fi
+				;;
+		esac
+		case "$_v" in
+			*'"'*|*'\'*)
+				GEN_ERROR="分流规则含非法字符：「$_v」，已阻止启动。"; return 1 ;;
+		esac
+		_rules_list="${_rules_list:+$_rules_list, }\"$(toml_escape "$_v")\""
+	done
+	_socks_allow=""; _socks_no_key=""
+	for _v in $(uci_get main.socks_allow); do
+		valid_ip_cidr "$_v" 0 || { GEN_ERROR="SOCKS 允许网段填错：「$_v」（应为 IP 或 CIDR，如 192.168.1.0/24），已阻止启动，请修正后重试。"; return 1; }
+		_socks_allow="${_socks_allow:+$_socks_allow, }\"$(toml_escape "$_v")\""
+	done
+	for _v in $(uci_get main.socks_no_key); do
+		valid_ip_cidr "$_v" 0 || { GEN_ERROR="SOCKS 免密钥网段填错：「$_v」（应为 IP 或 CIDR，如 192.168.1.0/24），已阻止启动，请修正后重试。"; return 1; }
+		_socks_no_key="${_socks_no_key:+$_socks_no_key, }\"$(toml_escape "$_v")\""
+	done
+	_socks_keys=""; _key_names=""; _key_values=""
+	for _sec in $(uci_show | sed -n 's/^yamabiko\.\([^.=]*\)=sockskey$/\1/p'); do
+		_kname="$(uci_get "$_sec.name")"; _key="$(uci_get "$_sec.key")"
+		case "$_kname" in
+			''|*[!A-Za-z0-9_-]*)
+				GEN_ERROR="SOCKS 设备名不合法：「$_kname」（只能用字母、数字、-、_），已阻止启动。"
+				return 1 ;;
+		esac
+		case "$_key" in
+			yb_*) ;;
+			*) GEN_ERROR="SOCKS 设备「$_kname」的密钥格式不合法（应以 yb_ 开头，请用「生成密钥」重新生成），已阻止启动。"; return 1 ;;
+		esac
+		if list_has "$_key_names" "$_kname"; then
+			GEN_ERROR="SOCKS 设备名重复：「$_kname」，请改名或删除重复行后再启动。"
+			return 1
+		fi
+		if list_has "$_key_values" "$_key"; then
+			GEN_ERROR="SOCKS 密钥重复：设备「$_kname」与另一台设备共用同一把密钥，请重新生成。"
+			return 1
+		fi
+		_key_names="${_key_names:+$_key_names
+}$_kname"
+		_key_values="${_key_values:+$_key_values
+}$_key"
+		_socks_keys="$_socks_keys$_kname = \"$(toml_escape "$_key")\"
+"
+	done
+	# Open-proxy guard: wildcard listen with neither device keys nor
+	# an allow list would let anyone who can reach the router use it
+	# as a proxy. Block startup with a clear reason instead.
+	if [ "$GEN_MODE" = "socks" ]; then
+		case "$_sl_host" in
+			0.0.0.0|::)
+				if [ -z "$_socks_keys" ] && [ -z "$_socks_allow" ]; then
+					GEN_ERROR="SOCKS 监听 $_socks_listen 对所有地址开放，但没有设备密钥、也没有允许网段，等于开放代理，已阻止启动。请生成设备密钥、填允许网段，或改回 127.0.0.1:1080。"
+					return 1
+				fi
+				;;
+		esac
+	fi
+
+	mkdir -p "$(dirname "$_out")"
+	_umask="$(umask)"; umask 077
+	{
+		if [ "$GEN_MODE" = "socks" ]; then
+			echo "exits = [\"main=$(toml_escape "$GEN_CHOSEN_ADDR")\"]"
+			echo "socks-listen = \"$(toml_escape "$_socks_listen")\""
+		else
+			echo "nodes = [$_nodes]"
+			echo "active = \"$(toml_escape "$GEN_CHOSEN_NAME")\""
+			echo "tun-addr = \"$(toml_escape "$_tun_addr")\""
+			echo "tun = \"$(toml_escape "$_tun_name")\""
+		fi
+		echo "paths = $_paths"
+		echo "transport = \"$(toml_escape "$_ytransport")\""
+		[ -n "$_look" ] && echo "look = \"$(toml_escape "$_look")\""
+		[ -n "$_look_name" ] && echo "look-name = \"$(toml_escape "$_look_name")\""
+		echo "dns = [$_dns_list]"
+		echo "verbose = $_yverbose"
+		echo "control = \"unix:$YAMABIKO_SOCK\""
+		echo ""
+		echo "[fec]"
+		echo "enabled = $_yfec"
+		echo ""
+		echo "[obfs]"
+		echo "enabled = $_yobfs"
+		echo ""
+		echo "[route]"
+		echo "domestic = \"$(toml_escape "$_domestic")\""
+		echo "direct = [$_direct_list]"
+		[ -n "$_rules_list" ] && echo "rules = [$_rules_list]"
+		echo ""
+		echo "[names]"
+		echo "enabled = true"
+		echo "auto = true"
+		[ -n "$_names_domestic" ] && echo "domestic = [$_names_domestic]"
+		[ -n "$_names_probe" ] && echo "probe = [$_names_probe]"
+		if [ "$GEN_MODE" != "socks" ]; then
+			echo ""
+			echo "[gateway]"
+			echo "enabled = $_ygateway"
+		fi
+		echo ""
+		echo "[streams]"
+		echo "tcp = true"
+		echo "udp = false"
+		if [ "$GEN_MODE" != "socks" ] && [ -n "$_lanes" ]; then
+			echo ""
+			echo "[lanes]"
+			printf '%s' "$_lanes"
+		fi
+		if [ "$GEN_MODE" = "socks" ] && { [ -n "$_socks_allow" ] || [ -n "$_socks_no_key" ]; }; then
+			echo ""
+			echo "[socks]"
+			[ -n "$_socks_allow" ] && echo "allow = [$_socks_allow]"
+			[ -n "$_socks_no_key" ] && echo "no-key = [$_socks_no_key]"
+		fi
+		if [ "$GEN_MODE" = "socks" ] && [ -n "$_socks_keys" ]; then
+			echo ""
+			echo "[socks-keys]"
+			printf '%s' "$_socks_keys"
+		fi
+		echo ""
+		echo "[mesh]"
+		echo "dir = \"/etc/yamabiko-mesh\""
+		echo "find = true"
+	} > "$_out"
+	_chmod_rc=$?
+	umask "$_umask"
+	chmod 600 "$_out" 2>/dev/null
+	return $_chmod_rc
+}
+
+
+# --- traffic stats expiry ---
+# Drop stats lines older than 90 days (ISO dates compare
+# lexicographically) and cap the file size. $1 = stats file.
+prune_stats_file() {
+	_f="$1"
+	[ -f "$_f" ] || return 0
+	_now="$(date +%s)"
+	_cut_epoch=$((_now - 90 * 86400))
+	_cut="$(date -d "@$_cut_epoch" +%F 2>/dev/null)"
+	_tmp="$(mktemp /tmp/yamabiko-stats-prune.XXXXXX)" || return 0
+	if [ -n "$_cut" ]; then
+		awk -F'|' -v cut="$_cut" '$1 >= cut' "$_f" > "$_tmp" 2>/dev/null
+	else
+		cp "$_f" "$_tmp"
+	fi
+	tail -n 400 "$_tmp" > "$_tmp.2" && mv "$_tmp.2" "$_tmp"
+	cat "$_tmp" > "$_f" && chmod 600 "$_f" 2>/dev/null
+	rm -f "$_tmp"
+	return 0
+}
+
+# --- single-server tsubasa:// link ---
+# $1 = section id; prints the link (contains the password: only for
+# the explicit export-link action, never status/diag) or nothing
+# when incomplete. Per-server overrides fall back to the global
+# settings, exactly as in gen_config's node links.
+server_link() {
+	_sec="$1"
+	_addr="$(uci_get "$_sec.address")"
+	_name="$(uci_get "$_sec.name")"
+	_pass="$(uci_get "$_sec.password")"
+	[ -n "$_addr" ] && [ -n "$_pass" ] || return 1
+	_transport="$(uci_get main.transport)"
+	_stransport="$(uci_get "$_sec.transport")"
+	case "$_stransport" in
+		udp|faketcp|faketcp-auto) ;;
+		auto) _stransport="faketcp-auto" ;;
+		*) case "$_transport" in
+			auto) _stransport="faketcp-auto" ;;
+			faketcp) _stransport="faketcp" ;;
+			*) _stransport="udp" ;;
+		   esac ;;
+	esac
+	_obfs="$(uci_get "$_sec.obfs")"; [ -n "$_obfs" ] || _obfs="$(uci_get main.obfs)"
+	_look="$(uci_get "$_sec.look")"; [ -n "$_look" ] || _look="$(uci_get main.look)"
+	case "$_look" in ''|quic) ;; *) _look="" ;; esac
+	[ "$_stransport" = "faketcp" ] && _look=""
+	_look_name="$(uci_get "$_sec.look_name")"; [ -n "$_look_name" ] || _look_name="$(uci_get main.look_name)"
+	_query=""
+	if [ "$_look" = "quic" ]; then
+		_query="look=quic"
+		[ -n "$_look_name" ] && _query="$_query&sni=$(link_escape "$_look_name")"
+	elif [ "$_obfs" != "0" ]; then
+		_query="obfs=tls"
+	fi
+	[ "$_stransport" != "udp" ] && _query="${_query:+$_query&}transport=$_stransport"
+	_link="tsubasa://$(link_escape "$_pass")@$_addr"
+	[ -n "$_query" ] && _link="$_link?$_query"
+	[ -n "$_name" ] && _link="$_link#$(link_escape "$_name")"
+	printf '%s\n' "$_link"
+}

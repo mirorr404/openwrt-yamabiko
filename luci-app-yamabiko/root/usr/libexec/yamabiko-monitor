@@ -8,7 +8,14 @@
 #   Format per line: YYYY-MM-DD|server-name|rx_bytes|tx_bytes
 
 STATS_FILE="${YAMABIKO_STATS_FILE:-/etc/yamabiko-stats}"
-STATE_FILE="/tmp/yamabiko-stats.state"
+STATE_FILE="${YAMABIKO_STATS_STATE:-/tmp/yamabiko-stats.state}"
+# Shared helpers (stats_encode/decode, prune_stats_file). Fall back
+# to local copies so the monitor still works if the lib is missing.
+if [ -n "${YAMABIKO_LIB:-}" ] && [ -f "$YAMABIKO_LIB" ]; then . "$YAMABIKO_LIB"
+elif [ -f /usr/libexec/yamabiko-lib ]; then . /usr/libexec/yamabiko-lib
+elif [ -f "$(dirname "$0")/yamabiko-lib" ]; then . "$(dirname "$0")/yamabiko-lib"; fi
+command -v stats_encode >/dev/null 2>&1 || stats_encode() { printf '%s' "$1" | sed -e 's/%/%25/g' -e 's/|/%7C/g'; }
+command -v stats_decode >/dev/null 2>&1 || stats_decode() { printf '%s' "$1" | sed -e 's/%7C/|/g' -e 's/%25/%/g'; }
 CHECK_INTERVAL=30
 FLUSH_INTERVAL=300
 
@@ -41,16 +48,32 @@ current_server() {
 
 # --- stats ---
 # State file: last_rx last_tx pending_rx pending_tx pending_date pending_server last_flush
+# State is parsed, never sourced: a server name containing a quote
+# (legacy configs) must not turn the state file into shell code.
+# Surrounding single quotes from older monitors are stripped.
 read_state() {
-	last_rx=0; last_tx=0; pend_rx=0; pend_tx=0; pend_date=""; pend_server=""; last_flush=0
-	[ -f "$STATE_FILE" ] && . "$STATE_FILE" 2>/dev/null
+	last_rx=0; last_tx=0; pend_rx=0; pend_tx=0; pend_date=""; pend_server=""; last_flush=0; last_source=""
+	[ -f "$STATE_FILE" ] || return 0
+	while IFS='=' read -r k v; do
+		case "$v" in \'*\') v="${v#\'}"; v="${v%\'}" ;; esac
+		case "$k" in
+			last_rx) case "$v" in ''|*[!0-9]*) ;; *) last_rx="$v" ;; esac ;;
+			last_tx) case "$v" in ''|*[!0-9]*) ;; *) last_tx="$v" ;; esac ;;
+			pend_rx) case "$v" in ''|*[!0-9]*) ;; *) pend_rx="$v" ;; esac ;;
+			pend_tx) case "$v" in ''|*[!0-9]*) ;; *) pend_tx="$v" ;; esac ;;
+			last_flush) case "$v" in ''|*[!0-9]*) ;; *) last_flush="$v" ;; esac ;;
+			pend_date) pend_date="$v" ;;
+			pend_server) pend_server="$v" ;;
+			last_source) last_source="$v" ;;
+		esac
+	done < "$STATE_FILE"
 }
 write_state() {
 	{
 		echo "last_rx=$last_rx"; echo "last_tx=$last_tx"
 		echo "pend_rx=$pend_rx"; echo "pend_tx=$pend_tx"
-		echo "pend_date='$pend_date'"; echo "pend_server='$pend_server'"
-		echo "last_flush=$last_flush"
+		echo "pend_date=$pend_date"; echo "pend_server=$pend_server"
+		echo "last_flush=$last_flush"; echo "last_source=${last_source:-}"
 	} > "$STATE_FILE.tmp" && mv "$STATE_FILE.tmp" "$STATE_FILE"
 }
 
@@ -61,28 +84,50 @@ flush_stats() {
 	found=0
 	if [ -f "$STATS_FILE" ]; then
 		while IFS='|' read -r d s rx tx; do
-			if [ "$d" = "$pend_date" ] && [ "$s" = "$pend_server" ]; then
+			if [ "$d" = "$pend_date" ] && [ "$(stats_decode "$s")" = "$pend_server" ]; then
 				rx=$((rx + pend_rx)); tx=$((tx + pend_tx)); found=1
 			fi
 			[ -n "$d" ] && echo "$d|$s|$rx|$tx" >> "$tmp"
 		done < "$STATS_FILE"
 	fi
-	[ "$found" = "1" ] || echo "$pend_date|$pend_server|$pend_rx|$pend_tx" >> "$tmp"
-	# Keep at most ~90 days of lines.
-	tail -n 200 "$tmp" > "$tmp.2" && mv "$tmp.2" "$tmp"
+	[ "$found" = "1" ] || echo "$pend_date|$(stats_encode "$pend_server")|$pend_rx|$pend_tx" >> "$tmp"
 	cat "$tmp" > "$STATS_FILE" && chmod 600 "$STATS_FILE"
+	# Expire lines older than 90 days (lib helper; tail fallback).
+	if command -v prune_stats_file >/dev/null 2>&1; then
+		prune_stats_file "$STATS_FILE"
+	else
+		tail -n 400 "$STATS_FILE" > "$tmp.2" && cat "$tmp.2" > "$STATS_FILE" && chmod 600 "$STATS_FILE"
+	fi
 	rm -f "$tmp"
 	pend_rx=0; pend_tx=0
 }
 
 sample_stats() {
-	tun="$(tun_name)"
-	counters="$(awk -v t="$tun:" '$1 == t {print $2, $10}' /proc/net/dev 2>/dev/null)"
-	[ -n "$counters" ] || return 0
-	rx="${counters% *}"; tx="${counters#* }"
+	# TUN mode: interface counters. SOCKS mode has no TUN, so use
+	# the core panel counters (stats.bytes_down/up) instead.
+	source="tun"
+	if [ "$(uci -q get yamabiko.main.mode 2>/dev/null)" = "socks" ]; then
+		source="socks"
+		sock="${YAMABIKO_SOCK:-/var/etc/yamabiko/yamabiko.sock}"
+		[ -S "$sock" ] || return 0
+		panel="$(curl -s --max-time 3 --unix-socket "$sock" http://localhost/status 2>/dev/null)"
+		rx="$(printf '%s' "$panel" | sed -n 's/.*"bytes_down"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' | head -n 1)"
+		tx="$(printf '%s' "$panel" | sed -n 's/.*"bytes_up"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' | head -n 1)"
+		[ -n "$rx" ] && [ -n "$tx" ] || return 0
+	else
+		tun="$(tun_name)"
+		counters="$(awk -v t="$tun:" '$1 == t {print $2, $10}' /proc/net/dev 2>/dev/null)"
+		[ -n "$counters" ] || return 0
+		rx="${counters% *}"; tx="${counters#* }"
+	fi
 	today="$(date +%F)"
 	server="$(current_server)"
 	read_state
+	# Counter source changed (tun<->socks): re-baseline, no delta.
+	if [ -n "$last_source" ] && [ "$last_source" != "$source" ]; then
+		last_rx=0; last_tx=0
+	fi
+	last_source="$source"
 	if [ "$last_rx" -gt 0 ] && [ "$rx" -ge "$last_rx" ] && [ "$tx" -ge "$last_tx" ]; then
 		drx=$((rx - last_rx)); dtx=$((tx - last_tx))
 		if [ "$pend_date" != "$today" ] || [ "$pend_server" != "$server" ]; then
@@ -101,6 +146,17 @@ sample_stats() {
 }
 
 # --- watchdog ---
+# SOCKS health: is something actually listening on the configured
+# port? Read /proc/net/tcp{,6} (state 0A = LISTEN); no nc needed.
+socks_listening() {
+	listen="$(uci -q get yamabiko.main.socks_listen 2>/dev/null)"
+	listen="${listen:-127.0.0.1:1080}"
+	port="${listen##*:}"
+	case "$port" in ''|*[!0-9]*) return 1 ;; esac
+	hex="$(printf '%04X' "$port")"
+	awk -v h=":$hex" '$2 ~ h"$" && $4 == "0A" {found=1} END {exit !found}' \
+		/proc/net/tcp /proc/net/tcp6 2>/dev/null
+}
 fail_count=0
 backoff=60
 # Grace period after (re)start: core needs time to bring TUN up.
@@ -116,6 +172,16 @@ while :; do
 		reason=""
 		if [ -z "$pid" ]; then
 			reason="core process not running"
+		elif [ "$(uci -q get yamabiko.main.mode 2>/dev/null)" = "socks" ]; then
+			# SOCKS mode has no TUN; probe the listen port and
+			# the control socket instead of assuming healthy.
+			if ! socks_listening; then
+				reason="SOCKS listen port not listening"
+			elif [ -S "${YAMABIKO_SOCK:-/var/etc/yamabiko/yamabiko.sock}" ] && \
+			     ! curl -s --max-time 3 --unix-socket "${YAMABIKO_SOCK:-/var/etc/yamabiko/yamabiko.sock}" \
+				http://localhost/status >/dev/null 2>&1; then
+				reason="core control socket not answering"
+			fi
 		elif ! ip link show "$tun" >/dev/null 2>&1; then
 			reason="TUN $tun missing"
 		elif ! ip -o addr show dev "$tun" 2>/dev/null | grep -q ' inet '; then
