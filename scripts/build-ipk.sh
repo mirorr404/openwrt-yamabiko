@@ -6,7 +6,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 OUT="${1:-dist}"
-VERSION="314.67"
+VERSION="314.72"
 PKGREL="31"
 mkdir -p "$OUT"
 
