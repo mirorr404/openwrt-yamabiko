@@ -7,7 +7,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 OUT="${1:-dist}"
-VERSION="314.03"
+VERSION="314.67"
 PKGREL="16"
 APK="${APK_BIN:-apk}"
 mkdir -p "$OUT"

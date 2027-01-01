@@ -42,11 +42,9 @@ tsubasa-tun 客户端，yamabiko 有三个优势：
 linux-amd64 / linux-arm64 预编译核心）。32 位 ARM、mips、riscv64
 暂不支持。
 
-当前版本 314.03（r16），与 310 / 312 / 313 服务端互通，
-不用为互通强制同步升级服务端；但 314.03 含安全修复
-（恶意/被入侵服务端可窃取其他节点密码、单个数据包可
-打掉客户端，持密码者也可打掉服务端），建议 VPS 服务端
-也同步升级到 314.03。
+当前版本 314.67（r16），与 310 / 312 / 313 服务端互通，
+不用为互通强制同步升级服务端；314.67 的部分改进
+需两端都更新才生效，建议 VPS 服务端也同步升级。
 
 ## 安装
 
@@ -56,14 +54,14 @@ linux-amd64 / linux-arm64 预编译核心）。32 位 ARM、mips、riscv64
 ```sh
 # OpenWrt 24.10 及更早（ipk）
 opkg update
-opkg install yamabiko_314.03-16_x86_64.ipk luci-app-yamabiko_314.03-16_all.ipk
+opkg install yamabiko_314.67-16_x86_64.ipk luci-app-yamabiko_314.67-16_all.ipk
 # aarch64 路由器改用：
-# opkg install --force-architecture yamabiko_314.03-16_aarch64_generic.ipk luci-app-yamabiko_314.03-16_all.ipk
+# opkg install --force-architecture yamabiko_314.67-16_aarch64_generic.ipk luci-app-yamabiko_314.67-16_all.ipk
 
 # OpenWrt 25.12+（apk，未签名包必须加 --allow-untrusted，LuCI 上传装不了）
 apk update
-apk add --allow-untrusted ./yamabiko-314.03-r16-x86_64.apk ./luci-app-yamabiko-314.03-r16.apk
-# aarch64 路由器改用 yamabiko-314.03-r16-aarch64_generic.apk
+apk add --allow-untrusted ./yamabiko-314.67-r16-x86_64.apk ./luci-app-yamabiko-314.67-r16.apk
+# aarch64 路由器改用 yamabiko-314.67-r16-aarch64_generic.apk
 ```
 
 依赖（kmod-tun、ip-full、iptables-nft、curl、ca-bundle）会由包管理器自动装。
@@ -76,7 +74,7 @@ r15 的 nft 表残留。不依赖 iptables-mod-conntrack-extra。
 正式版（`main` 分支）与实验版 **分开维护**（实验版分支已删除，仅保留 Pre-release 包）：
 
 - **正式版**：只跟随上游核心版本升级，不加入 Windows 面板类功能；
-  发布为普通 Release（如 `v314.03`，当前 r16）。
+  发布为普通 Release（如 `v314.67`，当前 r16）。
 - **实验版**：在正式版基础上加入 Windows 面板同款功能（多节点无缝
   切换/自动故障转移、`tsubasa://` 链接导入、面板状态、规则表等），
   跟随核心版本 + 面板功能迭代；只发布为 **Pre-release**
