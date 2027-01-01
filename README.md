@@ -42,7 +42,7 @@ tsubasa-tun 客户端，yamabiko 有三个优势：
 linux-amd64 / linux-arm64 预编译核心）。32 位 ARM、mips、riscv64
 暂不支持。
 
-当前正式版本 314.72（r31），与 310 / 312 / 313 / 314 服务端互通，
+当前正式版本 314.72（r32），与 310 / 312 / 313 / 314 服务端互通，
 不用为互通强制同步升级服务端；部分改进（服务端发起连接应对
 逐连接封锁、会话起始速度记忆、低带宽页面加速、同隧道地址
 双设备、Machines 空闲静默）需两端都新，建议 VPS 服务端
@@ -56,20 +56,29 @@ linux-amd64 / linux-arm64 预编译核心）。32 位 ARM、mips、riscv64
 ```sh
 # OpenWrt 24.10 及更早（ipk）
 opkg update
-opkg install yamabiko_314.72-31_x86_64.ipk luci-app-yamabiko_314.72-31_all.ipk
+opkg install yamabiko_314.72-32_x86_64.ipk luci-app-yamabiko_314.72-32_all.ipk
 # aarch64 路由器改用：
-# opkg install --force-architecture yamabiko_314.72-31_aarch64_generic.ipk luci-app-yamabiko_314.72-31_all.ipk
+# opkg install --force-architecture yamabiko_314.72-32_aarch64_generic.ipk luci-app-yamabiko_314.72-32_all.ipk
 
 # OpenWrt 25.12+（apk，未签名包必须加 --allow-untrusted，LuCI 上传装不了）
 apk update
-apk add --allow-untrusted ./yamabiko-314.72-r31-x86_64.apk ./luci-app-yamabiko-314.72-r31.apk
-# aarch64 路由器改用 yamabiko-314.72-r31-aarch64_generic.apk
+apk add --allow-untrusted ./yamabiko-314.72-r32-x86_64.apk ./luci-app-yamabiko-314.72-r32.apk
+# aarch64 路由器改用 yamabiko-314.72-r32-aarch64_generic.apk
 ```
 
 依赖（kmod-tun、ip-full、iptables-nft、curl、ca-bundle）会由包管理器自动装。
 插件不加转发规则（同 r6），局域网转发由上游核心 netcfg（iptables）处理；
 IPv6 拦截用 ip6tables 独立链 YAMABIKO6，停止/禁用自动清理，升级自动删
 r15 的 nft 表残留。不依赖 iptables-mod-conntrack-extra。
+
+## r32 正式版
+
+r32 = r31 接入上游 314.72 新增广告拦截：LuCI 设置 >
+分流 / DNS 可选关闭 / 标准 / 强力，可加自定义拦截列表
+（URL 或路径）与放行域名；默认关闭且未填列表时不写
+[ads] 段，旧配置行为不变；等级或条目填错会中文报错
+并阻止启动。诊断页显示广告拦截等级与个数（不显示
+列表地址/域名）。其余与 r31 相同。
 
 ## r31 正式版
 

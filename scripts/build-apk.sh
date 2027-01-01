@@ -8,7 +8,7 @@ set -eu
 cd "$(dirname "$0")/.."
 OUT="${1:-dist}"
 VERSION="314.72"
-PKGREL="31"
+PKGREL="32"
 APK="${APK_BIN:-apk}"
 mkdir -p "$OUT"
 OUT_ABS="$(cd "$OUT" && pwd)"
@@ -75,7 +75,7 @@ stage="$(mktemp -d)"
 mkdir -p "$stage/data"
 cp -r luci-app-yamabiko/root/. "$stage/data/"
 mkdir -p "$stage/data/www/luci-static/resources/view"
-cp luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r31.js \
+cp luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js \
    "$stage/data/www/luci-static/resources/view/"
 # Same script for post-install and post-upgrade (apk runs only
 # one of them; see make_apk). IPKG_INSTROOT is empty on a live
@@ -86,7 +86,7 @@ if [ -z "$IPKG_INSTROOT" ] || [ "$IPKG_INSTROOT" = "/" ]; then
 	chmod 600 /etc/config/yamabiko 2>/dev/null
 	# repair modes from older broken packages (uhttpd 403 on the view)
 	chmod 755 /www/luci-static/resources/view 2>/dev/null
-	chmod 644 /www/luci-static/resources/view/yamabiko-r31.js \
+	chmod 644 /www/luci-static/resources/view/yamabiko-r32.js \
 		/usr/share/luci/menu.d/luci-app-yamabiko.json \
 		/usr/share/rpcd/acl.d/luci-app-yamabiko.json 2>/dev/null
 	chmod 755 /usr/libexec/yamabiko-ctl /usr/libexec/yamabiko-lib 2>/dev/null

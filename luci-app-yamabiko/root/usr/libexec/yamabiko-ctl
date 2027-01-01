@@ -346,6 +346,18 @@ cmd_diag() {
 	if [ "$dom_n" -gt 0 ]; then dom_desc="国内自定义 $dom_n 个"; else dom_desc="国内核心默认"; fi
 	if [ "$probe_n" -gt 0 ]; then probe_desc="探测自定义 $probe_n 个"; else probe_desc="探测核心默认"; fi
 	echo "ℹ DNS 设置：$dns_desc，$dom_desc，$probe_desc（分流 / DNS 页修改，保存并应用后生效）"
+	# Ads blocking summary: level + counts only, list URLs and
+	# allow domains are not echoed (screenshot-safe, as DNS above).
+	ads_level="$(uci -q get yamabiko.main.ads_level 2>/dev/null)"; ads_level="${ads_level:-off}"
+	case "$ads_level" in
+		off) ads_desc="关闭" ;;
+		standard) ads_desc="标准" ;;
+		ultra) ads_desc="强力" ;;
+		*) ads_desc="等级不合法（$ads_level）" ;;
+	esac
+	ads_lists_n="$(uci -q get yamabiko.main.ads_lists 2>/dev/null | wc -w)"
+	ads_allow_n="$(uci -q get yamabiko.main.ads_allow 2>/dev/null | wc -w)"
+	echo "ℹ 广告拦截：$ads_desc，自定义列表 $ads_lists_n 个，放行域名 $ads_allow_n 个（分流 / DNS 页修改，保存并应用后生效）"
 	if iptables_ok; then echo "✓ iptables 可用（转发由核心 netcfg 处理，插件不加转发规则）";
 	else echo "✗ 缺 iptables：$(pkg_hint)"; fi
 	echo "ℹ IPv6 拦截用 ip6tables 链 YAMABIKO6；不依赖 iptables-mod-conntrack-extra。"

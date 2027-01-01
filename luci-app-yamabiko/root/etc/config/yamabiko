@@ -21,5 +21,10 @@ config yamabiko 'main'
 	# list dns '1.1.1.1'              # 隧道 DNS, IPv4 only; default 1.1.1.1/8.8.8.8
 	# list names_domestic '223.5.5.5' # 国内 DNS, IPv4 or https://IP/dns-query; default core
 	# list names_probe '8.8.8.8'      # 探测 DNS, IPv4 or https://IP/dns-query; default core
+	# Ads blocking (core 314.72+, set in LuCI 设置 > 分流 / DNS;
+	# absent/off with no lists = no [ads] section, as before):
+	# option ads_level 'off'          # off / standard / ultra
+	# list ads_lists 'https://example.com/ads.txt' # URL or path
+	# list ads_allow 'example.com'    # domain exempt from blocking
 	option subscription_url ''
 	option subscription_updated ''

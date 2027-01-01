@@ -417,12 +417,12 @@ else
 fi
 
 # --- r21: LuCI tabs / server list first / single poll exec ---
-js="$(cat "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r31.js")"
+js="$(cat "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")"
 contains "$js" "s.tab('basic'" && contains "$js" "s.tab('socks'" \
 	&& contains "$js" "s.tab('route'" && contains "$js" "s.tab('advanced'" \
 	&& ok "LuCI settings tabs" || bad "LuCI settings tabs"
-srv_line="$(grep -n "GridSection, 'server'" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r31.js" | cut -d: -f1)"
-set_line="$(grep -n "NamedSection, 'main', 'yamabiko', _('设置')" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r31.js" | cut -d: -f1)"
+srv_line="$(grep -n "GridSection, 'server'" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js" | cut -d: -f1)"
+set_line="$(grep -n "NamedSection, 'main', 'yamabiko', _('设置')" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js" | cut -d: -f1)"
 [ "$srv_line" -lt "$set_line" ] && ok "server list before settings" || bad "server list order"
 contains "$js" "ctl(['status-panel'])" && not_contains "$js" "ctl(['panel'])" \
 	&& not_contains "$js" "ctl(['status'])" \
@@ -503,7 +503,7 @@ for v in 'https://223.5.5.5:99999/dns-query' 'https://223.5.5.5:0/dns-query' \
 		&& bad "valid_dns_entry rejects $v" || ok "valid_dns_entry rejects $v"
 done
 # LuCI wiring: three DynamicLists on the route tab + validator.
-js="$(cat "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r31.js")"
+js="$(cat "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")"
 contains "$js" "taboption('route', form.DynamicList, 'dns'" \
 	&& contains "$js" "taboption('route', form.DynamicList, 'names_domestic'" \
 	&& contains "$js" "taboption('route', form.DynamicList, 'names_probe'" \
@@ -511,16 +511,16 @@ contains "$js" "taboption('route', form.DynamicList, 'dns'" \
 	&& ok "LuCI DNS settings wired" || bad "LuCI DNS wiring"
 
 # --- r23: link/subscription import only in advanced tab ---
-js="$(cat "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r31.js")"
-n_import="$(grep -c "'_import_links'" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r31.js")"
+js="$(cat "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")"
+n_import="$(grep -c "'_import_links'" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")"
 contains "$js" "taboption('advanced', form.TextValue, '_import_links'" \
 	&& contains "$js" "taboption('advanced', form.Value, '_sub_url'" \
 	&& not_contains "$js" "TypedSection, 'yamabiko', _('导入链接" \
-	&& [ "$(grep -c "taboption('advanced', form\..*'_do_import_links'\|taboption('advanced', form\..*'_do_import_sub'" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r31.js")" = "2" ] \
+	&& [ "$(grep -c "taboption('advanced', form\..*'_do_import_links'\|taboption('advanced', form\..*'_do_import_sub'" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")" = "2" ] \
 	&& ok "import/subscription only in advanced tab" || bad "import/subscription placement"
 
 # --- r24: page-wide dedup ---
-js="$(cat "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r31.js")"
+js="$(cat "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")"
 for gone in "服务器管理" "_mgmt_server" "_do_update_sub" "TypedSection, 'yamabiko', _('生成 SOCKS 密钥')" \
 	"Machines（机器网络）" "TypedSection, 'yamabiko', _('导入"; do
 	not_contains "$js" "$gone" && ok "dedup absent: $gone" || bad "dedup absent: $gone"
@@ -532,18 +532,18 @@ contains "$js" "taboption('machines', form.Button, '_mesh_new'" \
 	&& contains "$js" "拉取 / 更新订阅" \
 	&& ok "machines/backup/subscription single home" || bad "dedup placement"
 # every form.Button has an empty row label (text only on the button)
-n_btn="$(grep -c 'form.Button' "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r31.js")"
-n_btn_empty="$(grep -c "form.Button, '_[a-z0-9_]*', '');" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r31.js")"
+n_btn="$(grep -c 'form.Button' "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")"
+n_btn_empty="$(grep -c "form.Button, '_[a-z0-9_]*', '');" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")"
 [ "$n_btn" = "$n_btn_empty" ] && ok "all $n_btn buttons label-deduped" \
 	|| bad "button labels: $n_btn_empty/$n_btn empty"
 # section headings: no duplicate titles
-n_sec="$(grep -c "m.section(form" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r31.js")"
+n_sec="$(grep -c "m.section(form" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")"
 [ "$n_sec" = "4" ] && ok "4 sections (status/list/actions+selector/settings; lanes/keys in tabs)" \
 	|| bad "section count $n_sec"
 
 # --- r25/r26: layout (status top, list+selector adjacent, grouped
 # buttons, mobile CSS; function/UCI/backend unchanged) ---
-jsf="$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r31.js"
+jsf="$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js"
 js="$(cat "$jsf")"
 ln() { grep -n "$1" "$jsf" | head -1 | cut -d: -f1; }
 [ "$(ln "'_status'")" -lt "$(ln "GridSection, 'server'")" ] \
@@ -585,11 +585,11 @@ contains "$js" "form.DummyValue, 'source'" && grep -A1 "form.DummyValue, 'source
 	|| bad "tab/field order"
 not_contains "$js" '<link' && not_contains "$js" 'cdn' \
 	&& ok "no external CSS/JS" || bad "external CSS/JS"
-grep -q '^PKG_RELEASE:=31' "$ROOT/luci-app-yamabiko/Makefile" \
-	&& grep -q '^PKG_RELEASE:=31' "$ROOT/yamabiko/Makefile" \
-	&& grep -q '^PKGREL="31"' "$ROOT/scripts/build-ipk.sh" \
-	&& grep -q '^PKGREL="31"' "$ROOT/scripts/build-apk.sh" \
-	&& ok "version r31 synced (Makefiles + build scripts)" || bad "version sync"
+grep -q '^PKG_RELEASE:=32' "$ROOT/luci-app-yamabiko/Makefile" \
+	&& grep -q '^PKG_RELEASE:=32' "$ROOT/yamabiko/Makefile" \
+	&& grep -q '^PKGREL="32"' "$ROOT/scripts/build-ipk.sh" \
+	&& grep -q '^PKGREL="32"' "$ROOT/scripts/build-apk.sh" \
+	&& ok "version r32 synced (Makefiles + build scripts)" || bad "version sync"
 
 # --- r26: screenshot fixes (button rows, lanes/keys in tabs,
 # slim status) ---
@@ -613,7 +613,7 @@ not_contains "$js" "'PID '" && not_contains "$js" "核心流量" \
 	&& ok "status slim: no addr/PID/core-traffic/min-rtt/per-path" || bad "slim status"
 
 # --- banned r17/r18 extras stay out ---
-all="$(cat "$CTL" "$LIB" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r31.js" \
+all="$(cat "$CTL" "$LIB" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js" \
 	"$ROOT/luci-app-yamabiko/root/etc/init.d/yamabiko" "$ROOT/luci-app-yamabiko/root/etc/config/yamabiko")"
 for banned in 'hot-apply' 'POST /switch' 'kill_switch' 'update_check' \
 	'export-encrypted' 'history_snapshot' 'history-rollback' 'check-update' \
@@ -643,11 +643,78 @@ contains "$init" 'disabled in UCI, stopping service' \
 contains "$js" "o.onchange = function(ev, section_id, value)" \
 	&& contains "$js" "ctl(['set-enabled', want])" \
 	&& contains "$js" '[data-name="enabled"] input[type="checkbox"]' \
-	&& contains "$js" "（r31）" \
-	&& [ -f "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r31.js" ] \
-	&& contains "$(cat "$ROOT/luci-app-yamabiko/root/usr/share/luci/menu.d/luci-app-yamabiko.json")" '"path": "yamabiko-r31"' \
+	&& contains "$js" "（r32）" \
+	&& [ -f "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js" ] \
+	&& contains "$(cat "$ROOT/luci-app-yamabiko/root/usr/share/luci/menu.d/luci-app-yamabiko.json")" '"path": "yamabiko-r32"' \
 	&& ok "r30 toggle immediate, robust selector, renamed view (cache bust)" \
 	|| bad "r30 immediate toggle"
+
+
+# --- r32: ads blocking (core 314.72 [ads] level/lists/allow) ---
+# Default (no ads_* in UCI): no [ads] section, old behaviour.
+write_tun_config
+if gen "$TMP/ads-default.toml"; then ok "gen ads defaults"; else bad "gen ads defaults: $GEN_OUT"; fi
+not_contains "$(cat "$TMP/ads-default.toml")" '[ads]' \
+	&& ok "default emits no [ads]" || bad "default emits no [ads]"
+core_check "$TMP/ads-default.toml" && ok "core -check ads defaults" || bad "core -check ads defaults"
+# Explicit off with no lists/allow: still no [ads].
+write_tun_config
+sed -i "s|option ipv6_mode 'warn'|option ipv6_mode 'warn'\n\toption ads_level 'off'|" "$FAKE_UCI_FILE"
+if gen "$TMP/ads-off.toml"; then ok "gen ads off"; else bad "gen ads off: $GEN_OUT"; fi
+not_contains "$(cat "$TMP/ads-off.toml")" '[ads]' \
+	&& ok "off + no lists/allow emits no [ads]" || bad "off emits no [ads]"
+# standard + custom lists + allow: emitted and core-checked.
+write_tun_config
+sed -i "s|option ipv6_mode 'warn'|option ipv6_mode 'warn'\n\toption ads_level 'standard'\n\tlist ads_lists 'https://example.com/ads.txt'\n\tlist ads_lists '/etc/yamabiko-ads.txt'\n\tlist ads_allow 'example.com'\n\tlist ads_allow 'cdn.example.org'|" "$FAKE_UCI_FILE"
+if gen "$TMP/ads-standard.toml"; then ok "gen ads standard+lists+allow"; else bad "gen ads standard: $GEN_OUT"; fi
+toml="$(cat "$TMP/ads-standard.toml")"
+contains "$toml" '[ads]' && contains "$toml" 'level = "standard"' \
+	&& contains "$toml" 'lists = ["https://example.com/ads.txt", "/etc/yamabiko-ads.txt"]' \
+	&& contains "$toml" 'allow = ["example.com", "cdn.example.org"]' \
+	&& ok "[ads] standard+lists+allow emitted" || bad "[ads] emitted: $toml"
+core_check "$TMP/ads-standard.toml" && ok "core -check ads standard+lists+allow" || bad "core -check ads standard"
+# Diag: level + counts only, list URL / allow domain not echoed.
+out="$(sh "$CTL" diag 2>&1)"
+contains "$out" '广告拦截：标准，自定义列表 2 个，放行域名 2 个' \
+	&& ok "diag ads level+counts" || bad "diag ads: $out"
+not_contains "$out" 'example.com/ads.txt' && not_contains "$out" 'cdn.example.org' \
+	&& ok "diag does not echo ads lists/allow" || bad "diag ads masking"
+# off but lists present: section emitted (lists take effect).
+write_tun_config
+sed -i "s|option ipv6_mode 'warn'|option ipv6_mode 'warn'\n\tlist ads_lists 'https://example.com/ads.txt'|" "$FAKE_UCI_FILE"
+if gen "$TMP/ads-listsonly.toml"; then ok "gen ads lists-only"; else bad "gen ads lists-only: $GEN_OUT"; fi
+contains "$(cat "$TMP/ads-listsonly.toml")" '[ads]' \
+	&& contains "$(cat "$TMP/ads-listsonly.toml")" 'level = "off"' \
+	&& ok "lists-only emits [ads] level off" || bad "lists-only [ads]"
+core_check "$TMP/ads-listsonly.toml" && ok "core -check ads lists-only" || bad "core -check ads lists-only"
+# ultra alone: emitted.
+write_tun_config
+sed -i "s|option ipv6_mode 'warn'|option ipv6_mode 'warn'\n\toption ads_level 'ultra'|" "$FAKE_UCI_FILE"
+if gen "$TMP/ads-ultra.toml"; then ok "gen ads ultra"; else bad "gen ads ultra: $GEN_OUT"; fi
+contains "$(cat "$TMP/ads-ultra.toml")" 'level = "ultra"' \
+	&& ok "[ads] ultra emitted" || bad "[ads] ultra"
+core_check "$TMP/ads-ultra.toml" && ok "core -check ads ultra" || bad "core -check ads ultra"
+# Illegal level: hard error, startup blocked.
+write_tun_config
+sed -i "s|option ipv6_mode 'warn'|option ipv6_mode 'warn'\n\toption ads_level 'max'|" "$FAKE_UCI_FILE"
+if gen "$TMP/ads-bad.toml"; then bad "ads illegal level rejected (accepted)"; else
+	contains "$GEN_OUT" '广告拦截等级不合法' && contains "$GEN_OUT" '已阻止启动' \
+		&& ok "ads illegal level rejected" || bad "ads illegal level (wrong error: $GEN_OUT)"
+fi
+# Quote in list/allow entry: hard error.
+write_tun_config
+sed -i "s|option ipv6_mode 'warn'|option ipv6_mode 'warn'\n\toption ads_level 'standard'\n\tlist ads_allow 'exa\"mple.com'|" "$FAKE_UCI_FILE"
+if gen "$TMP/ads-bad2.toml"; then bad "ads allow quote rejected (accepted)"; else
+	contains "$GEN_OUT" '广告放行域名含非法字符' && contains "$GEN_OUT" '已阻止启动' \
+		&& ok "ads allow quote rejected" || bad "ads allow quote (wrong error: $GEN_OUT)"
+fi
+# LuCI wiring: dropdown + two DynamicLists on the route tab.
+js="$(cat "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")"
+contains "$js" "taboption('route', form.ListValue, 'ads_level'" \
+	&& contains "$js" "o.value('standard'" && contains "$js" "o.value('ultra'" \
+	&& contains "$js" "taboption('route', form.DynamicList, 'ads_lists'" \
+	&& contains "$js" "taboption('route', form.DynamicList, 'ads_allow'" \
+	&& ok "LuCI ads fields wired" || bad "LuCI ads wiring"
 
 echo "---"
 echo "PASS=$PASS FAIL=$FAIL"

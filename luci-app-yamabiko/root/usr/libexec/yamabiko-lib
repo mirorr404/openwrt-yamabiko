@@ -10,6 +10,8 @@
 # single-link export, and LuCI tabs with the server list up front.
 # r22 adds the r17 line's DNS settings (tunnel / domestic / probe
 # resolver lists; validation tightened to what core 314.03 accepts).
+# r32 adds core 314.72 ads blocking ([ads] level/lists/allow;
+# off with no lists/allow emits nothing, old configs unchanged).
 # Still no manual hot switch, one-click update, hot settings, ACL
 # split, Kill Switch, encrypted backup or config history.
 # UCI (/etc/config/yamabiko, mode 600) is the source of truth; the
@@ -378,6 +380,31 @@ gen_config() {
 		valid_dns_entry "$_v" || { GEN_ERROR="探测 DNS 填错：「$_v」（应为 IPv4 地址，或 https://IP/dns-query 形式的 DoH，主机不能填域名/IPv6），已阻止启动，请修正后重试。"; return 1; }
 		_names_probe="${_names_probe:+$_names_probe, }\"$(toml_escape "$_v")\""
 	done
+	# Ads blocking (core 314.72): level off/standard/ultra plus
+	# custom lists (URL or path) and allow domains. Emitted only
+	# when level is not off or lists/allow are non-empty, so old
+	# configs generate byte-identical output. Illegal level or an
+	# entry with whitespace/quotes is a hard error, never dropped.
+	_ads_level="$(uci_get main.ads_level)"; [ -n "$_ads_level" ] || _ads_level="off"
+	case "$_ads_level" in
+		off|standard|ultra) ;;
+		*) GEN_ERROR="广告拦截等级不合法：「$_ads_level」（应为 off/standard/ultra，即关闭/标准/强力），已阻止启动，请修正后重试。"; return 1 ;;
+	esac
+	_ads_lists=""; _ads_allow=""
+	for _v in $(uci_get main.ads_lists); do
+		case "$_v" in
+			*[[:space:]\"\'\\]*)
+				GEN_ERROR="自定义拦截列表含非法字符：「$_v」（不能含空格或引号），已阻止启动，请修正后重试。"; return 1 ;;
+		esac
+		_ads_lists="${_ads_lists:+$_ads_lists, }\"$(toml_escape "$_v")\""
+	done
+	for _v in $(uci_get main.ads_allow); do
+		case "$_v" in
+			*[[:space:]\"\'\\]*)
+				GEN_ERROR="广告放行域名含非法字符：「$_v」（不能含空格或引号），已阻止启动，请修正后重试。"; return 1 ;;
+		esac
+		_ads_allow="${_ads_allow:+$_ads_allow, }\"$(toml_escape "$_v")\""
+	done
 	# Private direct ranges stay fixed (r16/r21 behaviour).
 	_direct_list='"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"'
 	# Lanes first: rule ways may name a lane (or a server).
@@ -525,6 +552,13 @@ gen_config() {
 		echo "auto = true"
 		[ -n "$_names_domestic" ] && echo "domestic = [$_names_domestic]"
 		[ -n "$_names_probe" ] && echo "probe = [$_names_probe]"
+		if [ "$_ads_level" != "off" ] || [ -n "$_ads_lists" ] || [ -n "$_ads_allow" ]; then
+			echo ""
+			echo "[ads]"
+			echo "level = \"$(toml_escape "$_ads_level")\""
+			[ -n "$_ads_lists" ] && echo "lists = [$_ads_lists]"
+			[ -n "$_ads_allow" ] && echo "allow = [$_ads_allow]"
+		fi
 		if [ "$GEN_MODE" != "socks" ]; then
 			echo ""
 			echo "[gateway]"
