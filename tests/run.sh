@@ -417,12 +417,12 @@ else
 fi
 
 # --- r21: LuCI tabs / server list first / single poll exec ---
-js="$(cat "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")"
+js="$(cat "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r39.js")"
 contains "$js" "s.tab('basic'" && contains "$js" "s.tab('socks'" \
 	&& contains "$js" "s.tab('route'" && contains "$js" "s.tab('advanced'" \
 	&& ok "LuCI settings tabs" || bad "LuCI settings tabs"
-srv_line="$(grep -n "GridSection, 'server'" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js" | cut -d: -f1)"
-set_line="$(grep -n "NamedSection, 'main', 'yamabiko', _('设置')" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js" | cut -d: -f1)"
+srv_line="$(grep -n "GridSection, 'server'" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r39.js" | cut -d: -f1)"
+set_line="$(grep -n "NamedSection, 'main', 'yamabiko', _('设置')" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r39.js" | cut -d: -f1)"
 [ "$srv_line" -lt "$set_line" ] && ok "server list before settings" || bad "server list order"
 contains "$js" "ctl(['status-panel'])" && not_contains "$js" "ctl(['panel'])" \
 	&& not_contains "$js" "ctl(['status'])" \
@@ -503,7 +503,7 @@ for v in 'https://223.5.5.5:99999/dns-query' 'https://223.5.5.5:0/dns-query' \
 		&& bad "valid_dns_entry rejects $v" || ok "valid_dns_entry rejects $v"
 done
 # LuCI wiring: three DynamicLists on the route tab + validator.
-js="$(cat "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")"
+js="$(cat "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r39.js")"
 contains "$js" "taboption('route', form.DynamicList, 'dns'" \
 	&& contains "$js" "taboption('route', form.DynamicList, 'names_domestic'" \
 	&& contains "$js" "taboption('route', form.DynamicList, 'names_probe'" \
@@ -511,16 +511,16 @@ contains "$js" "taboption('route', form.DynamicList, 'dns'" \
 	&& ok "LuCI DNS settings wired" || bad "LuCI DNS wiring"
 
 # --- r23: link/subscription import only in advanced tab ---
-js="$(cat "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")"
-n_import="$(grep -c "'_import_links'" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")"
+js="$(cat "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r39.js")"
+n_import="$(grep -c "'_import_links'" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r39.js")"
 contains "$js" "taboption('advanced', form.TextValue, '_import_links'" \
 	&& contains "$js" "taboption('advanced', form.Value, '_sub_url'" \
 	&& not_contains "$js" "TypedSection, 'yamabiko', _('导入链接" \
-	&& [ "$(grep -c "taboption('advanced', form\..*'_do_import_links'\|taboption('advanced', form\..*'_do_import_sub'" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")" = "2" ] \
+	&& [ "$(grep -c "taboption('advanced', form\..*'_do_import_links'\|taboption('advanced', form\..*'_do_import_sub'" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r39.js")" = "2" ] \
 	&& ok "import/subscription only in advanced tab" || bad "import/subscription placement"
 
 # --- r24: page-wide dedup ---
-js="$(cat "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")"
+js="$(cat "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r39.js")"
 for gone in "服务器管理" "_mgmt_server" "_do_update_sub" "TypedSection, 'yamabiko', _('生成 SOCKS 密钥')" \
 	"Machines（机器网络）" "TypedSection, 'yamabiko', _('导入"; do
 	not_contains "$js" "$gone" && ok "dedup absent: $gone" || bad "dedup absent: $gone"
@@ -532,18 +532,18 @@ contains "$js" "taboption('machines', form.Button, '_mesh_new'" \
 	&& contains "$js" "拉取 / 更新订阅" \
 	&& ok "machines/backup/subscription single home" || bad "dedup placement"
 # every form.Button has an empty row label (text only on the button)
-n_btn="$(grep -c 'form.Button' "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")"
-n_btn_empty="$(grep -c "form.Button, '_[a-z0-9_]*', '');" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")"
+n_btn="$(grep -c 'form.Button' "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r39.js")"
+n_btn_empty="$(grep -c "form.Button, '_[a-z0-9_]*', '');" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r39.js")"
 [ "$n_btn" = "$n_btn_empty" ] && ok "all $n_btn buttons label-deduped" \
 	|| bad "button labels: $n_btn_empty/$n_btn empty"
 # section headings: no duplicate titles
-n_sec="$(grep -c "m.section(form" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")"
+n_sec="$(grep -c "m.section(form" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r39.js")"
 [ "$n_sec" = "4" ] && ok "4 sections (status/list/actions+selector/settings; lanes/keys in tabs)" \
 	|| bad "section count $n_sec"
 
 # --- r25/r26: layout (status top, list+selector adjacent, grouped
 # buttons, mobile CSS; function/UCI/backend unchanged) ---
-jsf="$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js"
+jsf="$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r39.js"
 js="$(cat "$jsf")"
 ln() { grep -n "$1" "$jsf" | head -1 | cut -d: -f1; }
 [ "$(ln "'_status'")" -lt "$(ln "GridSection, 'server'")" ] \
@@ -585,11 +585,11 @@ contains "$js" "form.DummyValue, 'source'" && grep -A1 "form.DummyValue, 'source
 	|| bad "tab/field order"
 not_contains "$js" '<link' && not_contains "$js" 'cdn' \
 	&& ok "no external CSS/JS" || bad "external CSS/JS"
-grep -q '^PKG_RELEASE:=32' "$ROOT/luci-app-yamabiko/Makefile" \
-	&& grep -q '^PKG_RELEASE:=32' "$ROOT/yamabiko/Makefile" \
-	&& grep -q '^PKGREL="32"' "$ROOT/scripts/build-ipk.sh" \
-	&& grep -q '^PKGREL="32"' "$ROOT/scripts/build-apk.sh" \
-	&& ok "version r32 synced (Makefiles + build scripts)" || bad "version sync"
+grep -q '^PKG_RELEASE:=39' "$ROOT/luci-app-yamabiko/Makefile" \
+	&& grep -q '^PKG_RELEASE:=39' "$ROOT/yamabiko/Makefile" \
+	&& grep -q '^PKGREL="39"' "$ROOT/scripts/build-ipk.sh" \
+	&& grep -q '^PKGREL="39"' "$ROOT/scripts/build-apk.sh" \
+	&& ok "version r39 synced (Makefiles + build scripts)" || bad "version sync"
 
 # --- r26: screenshot fixes (button rows, lanes/keys in tabs,
 # slim status) ---
@@ -613,7 +613,7 @@ not_contains "$js" "'PID '" && not_contains "$js" "核心流量" \
 	&& ok "status slim: no addr/PID/core-traffic/min-rtt/per-path" || bad "slim status"
 
 # --- banned r17/r18 extras stay out ---
-all="$(cat "$CTL" "$LIB" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js" \
+all="$(cat "$CTL" "$LIB" "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r39.js" \
 	"$ROOT/luci-app-yamabiko/root/etc/init.d/yamabiko" "$ROOT/luci-app-yamabiko/root/etc/config/yamabiko")"
 for banned in 'hot-apply' 'POST /switch' 'kill_switch' 'update_check' \
 	'export-encrypted' 'history_snapshot' 'history-rollback' 'check-update' \
@@ -643,9 +643,9 @@ contains "$init" 'disabled in UCI, stopping service' \
 contains "$js" "o.onchange = function(ev, section_id, value)" \
 	&& contains "$js" "ctl(['set-enabled', want])" \
 	&& contains "$js" '[data-name="enabled"] input[type="checkbox"]' \
-	&& contains "$js" "（r32）" \
-	&& [ -f "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js" ] \
-	&& contains "$(cat "$ROOT/luci-app-yamabiko/root/usr/share/luci/menu.d/luci-app-yamabiko.json")" '"path": "yamabiko-r32"' \
+	&& contains "$js" "（r39）" \
+	&& [ -f "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r39.js" ] \
+	&& contains "$(cat "$ROOT/luci-app-yamabiko/root/usr/share/luci/menu.d/luci-app-yamabiko.json")" '"path": "yamabiko-r39"' \
 	&& ok "r30 toggle immediate, robust selector, renamed view (cache bust)" \
 	|| bad "r30 immediate toggle"
 
@@ -709,12 +709,31 @@ if gen "$TMP/ads-bad2.toml"; then bad "ads allow quote rejected (accepted)"; els
 		&& ok "ads allow quote rejected" || bad "ads allow quote (wrong error: $GEN_OUT)"
 fi
 # LuCI wiring: dropdown + two DynamicLists on the route tab.
-js="$(cat "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r32.js")"
+js="$(cat "$ROOT/luci-app-yamabiko/htdocs/luci-static/resources/view/yamabiko-r39.js")"
 contains "$js" "taboption('route', form.ListValue, 'ads_level'" \
 	&& contains "$js" "o.value('standard'" && contains "$js" "o.value('ultra'" \
 	&& contains "$js" "taboption('route', form.DynamicList, 'ads_lists'" \
 	&& contains "$js" "taboption('route', form.DynamicList, 'ads_allow'" \
 	&& ok "LuCI ads fields wired" || bad "LuCI ads wiring"
+
+# --- r39: manual routing (core 314.75 [route] auto=false) ---
+# Default (no route_auto in UCI): no auto key, gateway as before.
+write_tun_config
+if gen "$TMP/route-default.toml"; then ok "gen route defaults"; else bad "gen route defaults: $GEN_OUT"; fi
+not_contains "$(cat "$TMP/route-default.toml")" 'auto = false' \
+	&& ok "default emits no route auto" || bad "default emits route auto"
+core_check "$TMP/route-default.toml" && ok "core -check route defaults" || bad "core -check route defaults"
+# route_auto=0: auto=false emitted, gateway forced off, core-checked.
+write_tun_config
+sed -i "s|option lan_gateway '1'|option lan_gateway '1'\n\toption route_auto '0'|" "$FAKE_UCI_FILE"
+if gen "$TMP/route-manual.toml"; then ok "gen route manual"; else bad "gen route manual: $GEN_OUT"; fi
+toml="$(cat "$TMP/route-manual.toml")"
+contains "$toml" 'auto = false' && contains "$toml" 'enabled = false' \
+	&& ok "manual routing emits auto=false + gateway off" || bad "manual routing emitted: $toml"
+core_check "$TMP/route-manual.toml" && ok "core -check route manual" || bad "core -check route manual"
+# LuCI wiring: flag on basic tab, TUN only.
+contains "$js" "taboption('basic', form.Flag, 'route_auto'" \
+	&& ok "LuCI route_auto field wired" || bad "LuCI route_auto wiring"
 
 echo "---"
 echo "PASS=$PASS FAIL=$FAIL"

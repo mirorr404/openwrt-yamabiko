@@ -291,6 +291,12 @@ gen_config() {
 	[ -n "$_look" ] && _yobfs="false"
 	_look_name="$(uci_get main.look_name)"
 	_gateway="$(uci_get main.lan_gateway)"; [ "$_gateway" = "0" ] && _ygateway="false" || _ygateway="true"
+	# Core 314.75: [route] auto=false makes only the TUN adapter:
+	# no routes, no DNS, no firewall rule (manual routing). Default
+	# on and omitted from the config, so old configs are unchanged.
+	# Gateway rules would contradict manual routing, so force it off.
+	_route_auto="$(uci_get main.route_auto)"; [ "$_route_auto" = "0" ] && _yroute_auto="false" || _yroute_auto="true"
+	[ "$_yroute_auto" = "false" ] && _ygateway="false"
 	_verbose="$(uci_get main.verbose)"; [ "$_verbose" = "1" ] && _yverbose="true" || _yverbose="false"
 	_socks_listen="$(uci_get main.socks_listen)"; [ -n "$_socks_listen" ] || _socks_listen="127.0.0.1:1080"
 	if [ "$GEN_MODE" = "socks" ]; then
@@ -543,6 +549,7 @@ gen_config() {
 		echo "enabled = $_yobfs"
 		echo ""
 		echo "[route]"
+		[ "$_yroute_auto" = "false" ] && echo "auto = false"
 		echo "domestic = \"$(toml_escape "$_domestic")\""
 		echo "direct = [$_direct_list]"
 		[ -n "$_rules_list" ] && echo "rules = [$_rules_list]"
